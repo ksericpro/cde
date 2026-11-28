@@ -25,10 +25,45 @@ Examples:
 
 import argparse
 import os
+import re
+import socket
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+
+_orig_getaddrinfo = socket.getaddrinfo
+_dns_cache: dict[str, str] = {}
+
+
+def _fallback_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    try:
+        return _orig_getaddrinfo(host, port, family, type, proto, flags)
+    except socket.gaierror:
+        if isinstance(host, str) and host not in ("localhost", "127.0.0.1"):
+            ip = _dns_cache.get(host)
+            if not ip:
+                try:
+                    out = subprocess.check_output(
+                        ["nslookup", host, "1.1.1.1"],
+                        stderr=subprocess.DEVNULL,
+                        text=True,
+                        timeout=4,
+                    )
+                    ips = re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", out)
+                    ips = [x for x in ips if x != "1.1.1.1"]
+                    if ips:
+                        ip = ips[0]
+                        _dns_cache[host] = ip
+                except Exception:
+                    pass
+            if ip:
+                return _orig_getaddrinfo(ip, port, family, type, proto, flags)
+        raise
+
+
+socket.getaddrinfo = _fallback_getaddrinfo
 
 try:
     import paho.mqtt.client as mqtt
