@@ -1,4 +1,13 @@
-# 1. Apply New Production Passwords on `web-app-poc2` (Linux Server)
+# 1. Production Endpoints & Credentials Summary
+
+| Service | Public URL (Cloudflare Tunnel) | Local Target | Username | Password |
+| :--- | :--- | :--- | :--- | :--- |
+| **MQTT Broker (`wss://`)** | `wss://isems-office-cde-mq.somesolutions.xyz:443` | `http://localhost:9002` | • Publisher: `cde-publisher`<br>• Subscriber: `client_alarms`<br>• Broker Admin: `cedalo` | • `CdePub!4mT#8nW2xV9kJ6p`<br>• `alarmpass123`<br>• `MqAdm!9xK#2vL8pQ4zR7wN` |
+| **Cedalo Management UI** | **[https://isems-office-cde-celado.somesolutions.xyz/](https://isems-office-cde-celado.somesolutions.xyz/)** | `http://localhost:8089` | `admin` | `MmcUi!7bY#3cF9qH5sL2dE` |
+
+---
+
+# 2. Apply New Production Passwords on `web-app-poc2` (Linux Server)
 
 After updating `/opt/cde/MQ/.env` with the new production passwords (`MQTT_ADMIN_PASSWORD=MqAdm!9xK#2vL8pQ4zR7wN`, `MQTT_PUBLISHER_PASSWORD=CdePub!4mT#8nW2xV9kJ6p`, `MMC_ADMIN_PASSWORD=MmcUi!7bY#3cF9qH5sL2dE`):
 
