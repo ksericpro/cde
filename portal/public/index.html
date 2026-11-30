@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CDE / dat-shift AI — Master Command Portal</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Navigation Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <div class="brand-logo" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="24" height="24" fill="none">
+              <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#cdeGrad)" />
+              <path d="M9 16.5L14 11.5L18.5 16L23 11.5M9 21L14 16L18.5 20.5L23 16" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+              <defs>
+                <linearGradient id="cdeGrad" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#2563eb" />
+                  <stop offset="1" stop-color="#06b6d4" />
+                </linearGradient>
+              </defs>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-title">CDE <span class="brand-sep">/</span> <span class="brand-accent">dat-shift AI</span></div>
+            <div class="brand-sub">Unified Command Portal &amp; Service Launchpad</div>
+          </div>
+        </div>
+
+        <nav class="view-tabs" role="tablist" aria-label="Portal views">
+          <button class="view-tab active" data-view="launchpad" role="tab" aria-selected="true">
+            <span class="tab-icon">⊞</span> Launchpad
+          </button>
+          <button class="view-tab" data-view="workspace" role="tab" aria-selected="false">
+            <span class="tab-icon">◫</span> Workspace <span class="tab-badge" id="ws-tab-count">0</span>
+          </button>
+          <button class="view-tab" data-view="health" role="tab" aria-selected="false">
+            <span class="tab-icon">♥</span> Health Matrix
+          </button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <!-- Environment URL Switcher -->
+        <div class="env-switcher-wrap" title="Switch all service links between Localhost, LAN IP, and Cloudflare Tunnel URLs">
+          <div class="segmented" id="env-switcher" role="group" aria-label="Environment URL mode">
+            <button class="seg-btn" data-env="local">Local</button>
+            <button class="seg-btn" data-env="lan">LAN</button>
+            <button class="seg-btn" data-env="cloudflare">Cloudflare</button>
+          </div>
+          <input
+            type="text"
+            id="lan-host-input"
+            class="lan-input hidden"
+            placeholder="LAN IP (e.g. 192.168.50.197)"
+            aria-label="LAN host IP address"
+          />
+        </div>
+
+        <button class="btn btn-ghost" id="refresh-btn" title="Probe all CDE services now">
+          <span id="refresh-icon">↻</span> Refresh
+        </button>
+
+        <div class="auth-pill" id="auth-pill" title="Phase 2: Unified SSO & RBAC via Logto (OIDC / OAuth 2.0)">
+          <span class="auth-dot"></span>
+          <span id="auth-label">ADMIN · Local</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main View Container -->
+    <main class="main-content">
+      <!-- ==================== VIEW 1: LAUNCHPAD ==================== -->
+      <section id="view-launchpad" class="view-panel active">
+        <!-- KPI Summary Strip -->
+        <div class="kpi-strip">
+          <div class="kpi-card">
+            <div class="kpi-label">Services Online</div>
+            <div class="kpi-value-row">
+              <span class="kpi-value text-green" id="kpi-up">—</span>
+              <span class="kpi-sub" id="kpi-total">/ — services</span>
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Degraded / Offline</div>
+            <div class="kpi-value-row">
+              <span class="kpi-value text-amber" id="kpi-down">—</span>
+              <span class="kpi-sub" id="kpi-down-sub">awaiting probe</span>
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Cloudflare Tunnels</div>
+            <div class="kpi-value-row">
+              <span class="kpi-value text-cyan" id="kpi-tunnels">—</span>
+              <span class="kpi-sub" id="kpi-tunnels-sub">edge ingress</span>
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Avg Probe Latency</div>
+            <div class="kpi-value-row">
+              <span class="kpi-value" id="kpi-latency">—</span>
+              <span class="kpi-sub" id="kpi-checked">last checked —</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Filter & Search Toolbar -->
+        <div class="toolbar">
+          <div class="filter-pills" id="category-filters"></div>
+          <div class="search-box">
+            <span class="search-icon">⌕</span>
+            <input
+              type="search"
+              id="service-search"
+              placeholder="Filter services, ports, containers... (press /)"
+              autocomplete="off"
+            />
+          </div>
+        </div>
+
+        <!-- Service Cards Grid -->
+        <div class="services-container" id="services-container"></div>
+
+        <!-- Cloudflare Tunnels Compact Strip -->
+        <div class="tunnels-section">
+          <div class="section-header">
+            <h2>Cloudflare Edge Tunnels (Public Zero-Trust Endpoints)</h2>
+            <span class="section-meta">Live edge reachability from Portal container</span>
+          </div>
+          <div class="tunnels-grid" id="tunnels-grid"></div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 2: WORKSPACE (EMBED) ==================== -->
+      <section id="view-workspace" class="view-panel">
+        <div class="workspace-layout">
+          <aside class="ws-sidebar" id="ws-sidebar">
+            <div class="ws-sidebar-header">
+              <span>Embeddable Apps</span>
+              <button class="icon-btn" id="ws-collapse-btn" title="Collapse sidebar">«</button>
+            </div>
+            <div class="ws-sidebar-list" id="ws-sidebar-list"></div>
+          </aside>
+
+          <div class="ws-main">
+            <div class="ws-tabbar">
+              <button class="icon-btn hidden" id="ws-expand-btn" title="Expand sidebar">»</button>
+              <div class="ws-tabs" id="ws-tabs"></div>
+              <div class="ws-actions">
+                <button class="btn btn-sm btn-ghost" id="ws-reload-btn" disabled title="Reload active frame">↻ Reload</button>
+                <a class="btn btn-sm btn-primary disabled" id="ws-external-btn" href="#" target="_blank" rel="noopener noreferrer">Open in New Tab ↗</a>
+              </div>
+            </div>
+
+            <div class="ws-notice hidden" id="ws-notice">
+              <span id="ws-notice-text"></span>
+            </div>
+
+            <div class="ws-stage" id="ws-stage">
+              <div class="ws-empty" id="ws-empty">
+                <div class="ws-empty-icon">◫</div>
+                <h3>Unified CDE Workspace</h3>
+                <p>Select any iframe-ready service on the left (e.g., <strong>Cedalo MQTT UI</strong>, <strong>n8n Studio</strong>, <strong>Gold Data Mart Explorer</strong>, or <strong>Kong Manager</strong>) to work inside a single pane of glass.</p>
+                <p class="ws-empty-hint">Each opened service stays live in its own tab. If an upstream app blocks framing, click <strong>Open in New Tab ↗</strong> at any time.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 3: HEALTH MATRIX ==================== -->
+      <section id="view-health" class="view-panel">
+        <div class="section-header">
+          <div>
+            <h2>Live Sub-Service Health &amp; Heartbeat Matrix</h2>
+            <p class="section-meta" id="health-matrix-meta">Auto-polling every 15s from inside <code>cde-network</code> with <code>host.docker.internal</code> fallback.</p>
+          </div>
+          <div class="health-legend">
+            <span class="legend-item"><span class="dot dot-up"></span> Online</span>
+            <span class="legend-item"><span class="dot dot-degraded"></span> Degraded</span>
+            <span class="legend-item"><span class="dot dot-down"></span> Offline</span>
+          </div>
+        </div>
+
+        <div class="table-card">
+          <table class="health-table">
+            <thead>
+              <tr>
+                <th>Status</th>
+                <th>Service</th>
+                <th>Category</th>
+                <th>Container / Host</th>
+                <th>Probe Target</th>
+                <th>Latency</th>
+                <th>Diagnostic Detail</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="health-table-body"></tbody>
+          </table>
+        </div>
+
+        <div class="section-header" style="margin-top: 24px;">
+          <h2>Cloudflare Tunnel Heartbeats</h2>
+        </div>
+        <div class="table-card">
+          <table class="health-table">
+            <thead>
+              <tr>
+                <th>Status</th>
+                <th>Tunnel Endpoint</th>
+                <th>Public URL</th>
+                <th>Local Target</th>
+                <th>Latency</th>
+                <th>Diagnostic Detail</th>
+              </tr>
+            </thead>
+            <tbody id="tunnel-table-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Toast notification -->
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

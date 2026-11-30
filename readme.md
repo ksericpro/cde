@@ -82,6 +82,7 @@ The **Common Data Environment (CDE)** (evolving into **`dat-shift AI`**) is an e
 | **[`n8n/`](file:///c:/Projects/cde/n8n)** | **n8n Workflow Orchestration Engine** (`n8n-server` + SSL `n8n-proxy`) | • [n8n/readme.md](file:///c:/Projects/cde/n8n/readme.md)<br>• [Workflow Import & Lifecycle Guide](file:///c:/Projects/cde/n8n/docs/workflow_import_and_management_guide.md) |
 | **[`datamart/`](file:///c:/Projects/cde/datamart)** | **Medallion Data Lakehouse** (MinIO + PostgreSQL 16 + Node.js ETL, Gold Explorer & BACnet Adapter) | • [docs/bacnet-integrate-setup.md](file:///c:/Projects/cde/docs/bacnet-integrate-setup.md)<br>• [datamart/etl/imops_datamart_etl.js](file:///c:/Projects/cde/datamart/etl/imops_datamart_etl.js)<br>• [datamart/sql/01_init_schemas_and_tables.sql](file:///c:/Projects/cde/datamart/sql/01_init_schemas_and_tables.sql) |
 | **[`MQ/`](file:///c:/Projects/cde/MQ)** | **CDE Message Queue** (Eclipse Mosquitto 2 + Cedalo Management Center 2.6.4) | • [MQ/readme.md](file:///c:/Projects/cde/MQ/readme.md)<br>• [MQ/production_mq_manual.md](file:///c:/Projects/cde/MQ/production_mq_manual.md)<br>• [MQ/quickstart.md](file:///c:/Projects/cde/MQ/quickstart.md) |
+| **[`portal/`](file:///c:/Projects/cde/portal)** | **Unified CDE / `dat-shift AI` Master Portal** (Service Launchpad, Workspace & Live Health Matrix) | • [portal/readme.md](file:///c:/Projects/cde/portal/readme.md)<br>• [portal/scripts/deploy_portal.sh](file:///c:/Projects/cde/portal/scripts/deploy_portal.sh)<br>• [portal/scripts/deploy_portal.ps1](file:///c:/Projects/cde/portal/scripts/deploy_portal.ps1) |
 | **[`grafana/`](file:///c:/Projects/cde/grafana)** | **Grafana + Prometheus + cAdvisor + Node Exporter** Monitoring & Gold BI Dashboards | • [grafana/readme.md](file:///c:/Projects/cde/grafana/readme.md)<br>• [Grafana & Prometheus Setup Guide](file:///c:/Projects/cde/grafana/docs/Grafana_Prometheus_Monitoring_Setup.md) |
 | **[`elk/`](file:///c:/Projects/cde/elk)** | **Elasticsearch + Logstash + Kibana + Filebeat** Centralized Log Analytics | • [elk/readme.md](file:///c:/Projects/cde/elk/readme.md) |
 | **[`docs/`](file:///c:/Projects/cde/docs)** | **Architecture Specifications & `dat-shift AI` Roadmap** | • [docs/bacnet-integrate-setup.md](file:///c:/Projects/cde/docs/bacnet-integrate-setup.md)<br>• [docs/predictive + cognitive.md](file:///c:/Projects/cde/docs/predictive%20+%20cognitive.md)<br>• [docs/development_plan.md](file:///c:/Projects/cde/docs/development_plan.md) |
@@ -92,6 +93,7 @@ The **Common Data Environment (CDE)** (evolving into **`dat-shift AI`**) is an e
 
 | Service | Container Name | Host Port | Local URL | Public Cloudflare Tunnel URL | Default / Production Credentials |
 | :--- | :--- | :---: | :--- | :--- | :--- |
+| **CDE Master Portal & Launchpad** | `cde-portal` | `8888` | [http://localhost:8888](http://localhost:8888) | *(Optional Cloudflare Tunnel + Access)* | Local Admin *(Phase 2: Logto OIDC SSO)* |
 | **Kong API Proxy (HTTP/HTTPS)** | `kong-gateway` | `8088` / `8443` | `http://localhost:8088` | **[https://isems-office-cde.somesolutions.xyz](https://isems-office-cde.somesolutions.xyz)** | Protected per-route via `X-API-Key` or Basic Auth |
 | **Kong Manager UI** | `kong-gateway` | `8002` | [http://localhost:8002](http://localhost:8002) | *(Internal / LAN only)* | No login required locally |
 | **Kong Admin REST API** | `kong-gateway` | `8001` | [http://localhost:8001](http://localhost:8001) | *(Internal / LAN only)* | Internal Admin API |
@@ -207,21 +209,21 @@ Full specification & 4-phase implementation plan: **[docs/predictive + cognitive
 ## 7. Outstanding Future Roadmap
 
 ### 7.1 Unified CDE / `dat-shift AI` Master Portal & Service Launchpad ("Single Pane of Glass")
-Currently, operators and administrators access each CDE subsystem across separate ports and URLs (`:8002`, `:5678`, `:8090`, `:8089`, `:9001`, `:3000`, `:5601`). A key upcoming milestone is to build a **Unified CDE Command & Navigation Portal** that consolidates all sub-services into one entry point:
+Implemented in **[`portal/`](file:///c:/Projects/cde/portal/readme.md)** (`cde-portal` on `http://localhost:8888`) to consolidate all CDE subsystems (`:8002`, `:5678`, `:8090`, `:8089`, `:9001`, `:3000`, `:5601`) into one entry point:
 
-* **1. Centralized Service Launchpad & Navigation Shell:**
-  * Single landing dashboard linking (and optionally embedding via tab/iframe) every CDE sub-service:
-    * **API Gateway & Security:** Kong Manager UI (`:8002`) & WAF Lockout Monitor
+* **1. Centralized Service Launchpad & Navigation Shell *(Implemented)*:**
+  * Single landing dashboard linking (and optionally embedding via multi-tab Workspace iframes) every CDE sub-service:
+    * **API Gateway & Security:** Kong Manager UI (`:8002`), Kong Proxy (`:8088`) & Redis WAF Store (`:6380`)
     * **Workflow Orchestration:** n8n Automation Studio (`:5678` — iFrame-ready via `SameSite=None; Secure`)
-    * **Message Queue (`MQ`):** Cedalo MQTT Management Center (`:8089` / `isems-office-cde-celado.somesolutions.xyz`) & Live Topic Inspector (`wss://isems-office-cde-mq.somesolutions.xyz`)
-    * **Data Lakehouse & Catalog:** Gold Data Mart Web Explorer (`:8090/`), Data Catalogue & API Key Portal (`:8090/catalog`), and MinIO Object Browser (`:9001`)
-    * **Edge Ingestion Adapters:** Live BACnet Adapter Status (`/api/v1/bacnet/status`), Proscalar Webhook Monitor, and SICC / DORS VA Camera Health
-    * **Observability & Logs:** Grafana BI & Infra Dashboards (`:3000`), Prometheus (`:9090`), and Kibana Log Analytics (`:5601`)
-* **2. Live Sub-Service Health & Heartbeat Matrix:**
-  * Real-time green/amber/red status badges polling `/health`, Kong `:8001/status`, Mosquitto `:1883`/`:9002`, MinIO `:9000/minio/health/live`, PostgreSQL `:5433`, and active Cloudflare Tunnels.
-* **3. Environment-Aware URL Switching (Local LAN vs. Public Cloudflare Tunnel):**
-  * Automatically toggles service links between local/LAN endpoints (`localhost:<port>` / `<LAN_IP>:<port>`) and public Cloudflare Tunnel URLs (`https://isems-office-cde*.somesolutions.xyz`).
-* **4. Unified SSO & Role-Based Access Control (RBAC) via Logto (OIDC / OAuth 2.0):**
+    * **Message Queue (`MQ`):** Cedalo MQTT Management Center (`:8089` / `isems-office-cde-celado.somesolutions.xyz`) & Mosquitto MQTT/WSS (`wss://isems-office-cde-mq.somesolutions.xyz`)
+    * **Data Lakehouse & Catalog:** Gold Data Mart Web Explorer (`:8090/`), Data Catalogue & API Key Portal (`:8090/catalog`), MinIO Object Browser (`:9001`), and PostgreSQL (`:5433`)
+    * **Edge Ingestion Adapters:** Live BACnet Adapter Status (`/api/v1/bacnet/status`) and iMOPS Platform (`:13000`)
+    * **Observability & Logs:** Grafana BI & Infra Dashboards (`:3000`), Prometheus (`:9090`), Kibana (`:5601`), and Elasticsearch (`:9200`)
+* **2. Live Sub-Service Health & Heartbeat Matrix *(Implemented)*:**
+  * Real-time green/amber/red status badges polling `/health`, Kong `:8001/status`, Mosquitto `:1883`/`:9002` (TCP + WebSocket 101), MinIO `:9000/minio/health/live`, PostgreSQL `:5433`, and active Cloudflare Tunnels via `/api/health`.
+* **3. Environment-Aware URL Switching (Local / LAN / Cloudflare Tunnel) *(Implemented)*:**
+  * Automatically detects and toggles service links between local (`localhost:<port>`), LAN (`<LAN_IP>:<port>`), and public Cloudflare Tunnel URLs (`https://isems-office-cde*.somesolutions.xyz`).
+* **4. Unified SSO & Role-Based Access Control (RBAC) via Logto (OIDC / OAuth 2.0) *(Next Phase)*:**
   * Deploy **Logto** (self-hosted open-source OIDC / OAuth 2.0 Identity & Access Management provider, backed by PostgreSQL) as the central authentication authority across CDE / `dat-shift AI`:
     * **Single Sign-On (SSO):** One login session across the Unified Master Portal, Gold Data Mart Explorer & Catalogue (`:8090`), Cognitive AI Assistant (`/assistant`), Field Responder Mobile App (`/responder`), Grafana (`:3000` via Generic OAuth), and MinIO Console (`:9001` via OIDC).
     * **Centralized RBAC & Permissions:** Manage organization/site roles (`ADMIN`, `SENIOR_ENGINEER`, `OPERATOR`, `FIELD_RESPONDER`, `EXTERNAL_PARTNER`) and API scopes in Logto, enforcing role-based secret masking (`••••••••`) and Kong Gateway JWT validation at the perimeter.
