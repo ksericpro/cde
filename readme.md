@@ -93,8 +93,8 @@ The **Common Data Environment (CDE)** (evolving into **`dat-shift AI`**) is an e
 
 | Service | Container Name | Host Port | Local URL | Public Cloudflare Tunnel URL | Default / Production Credentials |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| **CDE Master Portal & Launchpad** | `cde-portal` | `8888` | [http://localhost:8888](http://localhost:8888) | *(Optional Cloudflare Tunnel)* | Logto OIDC SSO & RBAC (`/login`) |
-| **Logto Identity & SSO (OIDC)** | `cde-logto` / `cde-logto-db` | `3001` *(OIDC)*<br>`3002` *(Console)* | • [http://localhost:3002](http://localhost:3002) *(Admin)*<br>• `http://localhost:3001/oidc` | *(Optional Cloudflare Tunnel)* | Create admin account on first visit at `:3002` |
+| **CDE Master Portal & Launchpad** | `cde-portal` | `8888` | [http://localhost:8888](http://localhost:8888) | *(Optional Cloudflare Tunnel)* | Logto OIDC SSO (`admin` / `CdeAdmin!2026` in `default` tenant) |
+| **Logto Identity & SSO (OIDC)** | `cde-logto` / `cde-logto-db` | `3001` *(OIDC)*<br>`3002` *(Console)* | • [http://localhost:3002](http://localhost:3002) *(Admin)*<br>• `http://localhost:3001/oidc` | *(Optional Cloudflare Tunnel)* | Admin Console login (`admin` tenant at `:3002`) |
 | **Kong API Proxy (HTTP/HTTPS)** | `kong-gateway` | `8088` / `8443` | `http://localhost:8088` | **[https://isems-office-cde.somesolutions.xyz](https://isems-office-cde.somesolutions.xyz)** | Protected per-route via `X-API-Key` or Basic Auth |
 | **Kong Manager UI** | `kong-gateway` | `8002` | [http://localhost:8002](http://localhost:8002) | *(Internal / LAN only)* | No login required locally |
 | **Kong Admin REST API** | `kong-gateway` | `8001` | [http://localhost:8001](http://localhost:8001) | *(Internal / LAN only)* | Internal Admin API |
@@ -224,5 +224,5 @@ Implemented in **[`portal/`](file:///c:/Projects/cde/portal/readme.md)** (`cde-p
   * Real-time green/amber/red status badges polling `/health`, Kong `:8001/status`, Mosquitto `:1883`/`:9002` (TCP + WebSocket 101), MinIO `:9000/minio/health/live`, PostgreSQL `:5433`, and active Cloudflare Tunnels via `/api/health`.
 * **3. Environment-Aware URL Switching (Local / LAN / Cloudflare Tunnel) *(Implemented)*:**
   * Automatically detects and toggles service links between local (`localhost:<port>`), LAN (`<LAN_IP>:<port>`), and public Cloudflare Tunnel URLs (`https://isems-office-cde*.somesolutions.xyz`).
-* **4. Unified SSO & Role-Based Access Control (RBAC) via Logto (OIDC / OAuth 2.0) *(Implemented in `portal/`)*:**
-  * Self-hosted **Logto** (`cde-logto` on `:3001` OIDC / `:3002` Admin Console + `cde-logto-db` PostgreSQL) deployed alongside `cde-portal` with built-in OIDC Authorization Code + PKCE (`S256`) login (`/login`, `/auth/login`, `/auth/callback`, `/auth/logout`) and role-based Launchpad filtering (`ADMIN`, `SENIOR_ENGINEER`, `OPERATOR`, `FIELD_RESPONDER`, `EXTERNAL_PARTNER`). See [portal/readme.md](file:///c:/Projects/cde/portal/readme.md) for the 1-minute App ID/Secret binding in Logto Console.
+* **4. Unified SSO & Role-Based Access Control (RBAC) via Logto (OIDC / OAuth 2.0) *(Implemented & Active in `portal/`)*:**
+  * Self-hosted **Logto** (`cde-logto` on `:3001` OIDC / `:3002` Admin Console + `cde-logto-db` PostgreSQL) deployed alongside the **Go 1.23** `cde-portal` backend with active OIDC Authorization Code + PKCE (`S256`) login (`/login`, `/auth/login`, `/auth/callback`, `/auth/logout`), provisioned `CDE Master Portal` app, 5 RBAC roles (`ADMIN`, `SENIOR_ENGINEER`, `OPERATOR`, `FIELD_RESPONDER`, `EXTERNAL_PARTNER`), and default portal admin user (`admin` / `CdeAdmin!2026`). Full guide in [portal/readme.md](file:///c:/Projects/cde/portal/readme.md).
