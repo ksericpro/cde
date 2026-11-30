@@ -64,10 +64,11 @@
           <span id="refresh-icon">↻</span> Refresh
         </button>
 
-        <div class="auth-pill" id="auth-pill" title="Phase 2: Unified SSO & RBAC via Logto (OIDC / OAuth 2.0)">
+        <div class="auth-pill" id="auth-pill" title="Unified SSO & RBAC via Logto (OIDC / OAuth 2.0)">
           <span class="auth-dot"></span>
           <span id="auth-label">ADMIN · Local</span>
         </div>
+        <a class="btn btn-sm btn-ghost hidden" id="auth-action-btn" href="/login">Sign In</a>
       </div>
     </header>
 
@@ -75,6 +76,18 @@
     <main class="main-content">
       <!-- ==================== VIEW 1: LAUNCHPAD ==================== -->
       <section id="view-launchpad" class="view-panel active">
+        <!-- Logto SSO 1-Minute Setup Banner (shown only while LOGTO_APP_ID is empty) -->
+        <div class="sso-banner hidden" id="sso-setup-banner">
+          <div class="sso-banner-left">
+            <span class="sso-banner-badge">Logto SSO Ready</span>
+            <span id="sso-banner-text">Logto is running on <code>:3002</code>. Create a Traditional Web App and add <code>LOGTO_APP_ID</code> &amp; <code>LOGTO_APP_SECRET</code> in <code>portal/.env</code> to enable Login &amp; RBAC.</span>
+          </div>
+          <div class="sso-banner-actions">
+            <button class="btn btn-sm btn-ghost" id="sso-copy-redirect">Copy Callback URI</button>
+            <a class="btn btn-sm btn-primary" id="sso-open-console" href="http://localhost:3002" target="_blank" rel="noopener noreferrer">Open Logto Console ↗</a>
+          </div>
+        </div>
+
         <!-- KPI Summary Strip -->
         <div class="kpi-strip">
           <div class="kpi-card">

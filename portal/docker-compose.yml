@@ -1,4 +1,44 @@
 services:
+  logto-db:
+    image: postgres:16-alpine
+    container_name: cde-logto-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: logto
+      POSTGRES_PASSWORD: ${LOGTO_DB_PASSWORD:-logtopassword123}
+      POSTGRES_DB: logto
+    volumes:
+      - logto_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U logto -d logto"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - cde-network
+
+  logto:
+    image: ghcr.io/logto-io/logto:latest
+    container_name: cde-logto
+    restart: unless-stopped
+    depends_on:
+      logto-db:
+        condition: service_healthy
+    entrypoint: ["sh", "-c", "npm run cli db seed -- --swe && npm start"]
+    ports:
+      - "${LOGTO_PORT:-3001}:3001"        # Logto Core / OIDC Sign-In Endpoint
+      - "${LOGTO_ADMIN_PORT:-3002}:3002"  # Logto Admin Console UI
+    environment:
+      - TZ=${TZ:-Asia/Singapore}
+      - TRUST_PROXY_HEADER=1
+      - DB_URL=postgres://logto:${LOGTO_DB_PASSWORD:-logtopassword123}@cde-logto-db:5432/logto
+      - ENDPOINT=${LOGTO_ENDPOINT:-http://localhost:3001}
+      - ADMIN_ENDPOINT=${LOGTO_ADMIN_ENDPOINT:-http://localhost:3002}
+    volumes:
+      - logto_connectors:/etc/logto/packages/core/connectors
+    networks:
+      - cde-network
+
   cde-portal:
     build:
       context: .
@@ -6,26 +46,43 @@ services:
     image: cde-portal:latest
     container_name: cde-portal
     restart: unless-stopped
+    depends_on:
+      - logto
     ports:
       - "${PORTAL_PORT:-8888}:8888"
     environment:
       - TZ=${TZ:-Asia/Singapore}
       - PORTAL_INTERNAL_PORT=8888
+      - PORTAL_PUBLIC_URL=${PORTAL_PUBLIC_URL:-}
+      - PORTAL_SESSION_SECRET=${PORTAL_SESSION_SECRET:-cde-portal-session-secret-change-in-prod-2026}
       - CDE_LAN_HOST=${CDE_LAN_HOST:-192.168.50.197}
       - IMOPS_BASE_URL=${IMOPS_BASE_URL:-http://192.168.50.197:13000}
       - CF_KONG_URL=${CF_KONG_URL:-https://isems-office-cde.somesolutions.xyz}
       - CF_CEDALO_URL=${CF_CEDALO_URL:-https://isems-office-cde-celado.somesolutions.xyz}
       - CF_MQTT_HOST=${CF_MQTT_HOST:-isems-office-cde-mq.somesolutions.xyz}
       - CF_PORTAL_URL=${CF_PORTAL_URL:-}
+      - CF_LOGTO_URL=${CF_LOGTO_URL:-}
+      - CF_LOGTO_ADMIN_URL=${CF_LOGTO_ADMIN_URL:-}
       - HEALTH_POLL_INTERVAL_MS=${HEALTH_POLL_INTERVAL_MS:-15000}
       - HEALTH_PROBE_TIMEOUT_MS=${HEALTH_PROBE_TIMEOUT_MS:-2500}
       - PROBE_CLOUDFLARE=${PROBE_CLOUDFLARE:-true}
-      # Phase 2: Logto SSO / RBAC (leave blank for local mode)
-      - LOGTO_ENDPOINT=${LOGTO_ENDPOINT:-}
+      # Logto OIDC SSO & RBAC
+      - LOGTO_PORT=${LOGTO_PORT:-3001}
+      - LOGTO_ADMIN_PORT=${LOGTO_ADMIN_PORT:-3002}
+      - LOGTO_ENDPOINT=${LOGTO_ENDPOINT:-http://localhost:3001}
+      - LOGTO_ADMIN_ENDPOINT=${LOGTO_ADMIN_ENDPOINT:-http://localhost:3002}
+      - LOGTO_INTERNAL_ENDPOINT=http://cde-logto:3001
+      - LOGTO_APP_ID=${LOGTO_APP_ID:-}
+      - LOGTO_APP_SECRET=${LOGTO_APP_SECRET:-}
+      - LOGTO_DEFAULT_ROLE=${LOGTO_DEFAULT_ROLE:-ADMIN}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks:
       - cde-network
+
+volumes:
+  logto_pgdata:
+  logto_connectors:
 
 networks:
   cde-network:

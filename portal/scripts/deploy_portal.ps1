@@ -19,11 +19,13 @@ if (-not (Test-Path ".env")) {
 }
 
 $portalPort = "8888"
+$logtoPort = "3001"
+$logtoAdminPort = "3002"
 Get-Content ".env" | ForEach-Object {
     $line = $_.Trim()
-    if ($line -match "^PORTAL_PORT=(.+)$") {
-        $portalPort = $Matches[1].Trim().Trim('"').Trim("'")
-    }
+    if ($line -match "^PORTAL_PORT=(.+)$")      { $portalPort = $Matches[1].Trim().Trim('"').Trim("'") }
+    if ($line -match "^LOGTO_PORT=(.+)$")       { $logtoPort = $Matches[1].Trim().Trim('"').Trim("'") }
+    if ($line -match "^LOGTO_ADMIN_PORT=(.+)$") { $logtoAdminPort = $Matches[1].Trim().Trim('"').Trim("'") }
 }
 
 $netCheck = docker network ls --filter "name=^cde-network$" -q
@@ -34,12 +36,14 @@ if (-not $netCheck) {
     Write-Host "[+] Docker network 'cde-network' already exists." -ForegroundColor Green
 }
 
-Write-Host "[+] Building and starting cde-portal via docker compose..." -ForegroundColor Yellow
+Write-Host "[+] Building and starting Logto + cde-portal via docker compose..." -ForegroundColor Yellow
 docker compose up -d --build
 if ($LASTEXITCODE -ne 0) { throw "docker compose up failed." }
 
 Write-Host ""
-Write-Host "[+] CDE Master Portal deployed successfully!" -ForegroundColor Green
-Write-Host "    - Portal Web UI:   http://localhost:${portalPort}" -ForegroundColor Green
-Write-Host "    - Health API:      http://localhost:${portalPort}/api/health" -ForegroundColor Green
-Write-Host "    - Config API:      http://localhost:${portalPort}/api/config" -ForegroundColor Green
+Write-Host "[+] CDE Master Portal & Logto SSO stack deployed successfully!" -ForegroundColor Green
+Write-Host "    - Portal Web UI:       http://localhost:${portalPort}" -ForegroundColor Green
+Write-Host "    - Portal Login Page:   http://localhost:${portalPort}/login" -ForegroundColor Green
+Write-Host "    - Logto Admin Console: http://localhost:${logtoAdminPort}" -ForegroundColor Green
+Write-Host "    - Logto OIDC Core:     http://localhost:${logtoPort}/oidc/.well-known/openid-configuration" -ForegroundColor Green
+Write-Host "    - Health Matrix API:   http://localhost:${portalPort}/api/health" -ForegroundColor Green

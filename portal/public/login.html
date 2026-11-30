@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sign In — CDE / dat-shift AI Command Portal</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      background: radial-gradient(circle at top, #172554 0%, #0b1120 60%);
+      padding: 20px;
+    }
+    .login-card {
+      width: 100%;
+      max-width: 440px;
+      background: rgba(17, 28, 51, 0.94);
+      border: 1px solid #1e293b;
+      border-radius: 14px;
+      padding: 32px 28px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+    }
+    .login-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .login-title {
+      font-size: 20px;
+      font-weight: 800;
+      margin: 0;
+    }
+    .login-sub {
+      color: var(--text-dim);
+      font-size: 13px;
+      margin: 4px 0 22px;
+    }
+    .login-btn {
+      width: 100%;
+      padding: 12px 16px;
+      font-size: 14px;
+      font-weight: 700;
+      border-radius: 9px;
+      margin-bottom: 12px;
+    }
+    .login-alert {
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      color: #fca5a5;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12.5px;
+      margin-bottom: 16px;
+    }
+    .login-setup {
+      background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      color: #bae6fd;
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 12.5px;
+      margin-bottom: 16px;
+    }
+    .login-setup ol {
+      margin: 8px 0 0;
+      padding-left: 18px;
+    }
+    .login-setup li {
+      margin-bottom: 5px;
+    }
+    .login-footer {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="login-card">
+    <div class="login-brand">
+      <svg viewBox="0 0 32 32" width="34" height="34" fill="none">
+        <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lg)" />
+        <path d="M9 16.5L14 11.5L18.5 16L23 11.5M9 21L14 16L18.5 20.5L23 16" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+        <defs>
+          <linearGradient id="lg" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#2563eb" />
+            <stop offset="1" stop-color="#06b6d4" />
+          </linearGradient>
+        </defs>
+      </svg>
+      <div>
+        <h1 class="login-title">CDE <span class="brand-sep">/</span> <span class="brand-accent">dat-shift AI</span></h1>
+        <div class="brand-sub">Unified Command Portal &amp; Service Launchpad</div>
+      </div>
+    </div>
+
+    <p class="login-sub">Sign in with your organization identity via <strong>Logto SSO (OIDC / OAuth 2.0)</strong> to access CDE services, Message Queue, and the Medallion Data Lakehouse.</p>
+
+    <div id="error-box" class="login-alert hidden"></div>
+    <div id="setup-box" class="login-setup hidden"></div>
+
+    <a id="sso-btn" href="/auth/login" class="btn btn-primary login-btn">Sign in with Logto SSO →</a>
+    <a id="continue-local-btn" href="/" class="btn btn-ghost login-btn hidden">Continue to Portal (Setup Mode)</a>
+
+    <div class="login-footer">
+      <span id="oidc-status">Checking Logto SSO...</span>
+      <a id="logto-console-link" href="http://localhost:3002" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);text-decoration:none;font-weight:600;">Logto Console ↗</a>
+    </div>
+  </div>
+
+  <script>
+    (async () => {
+      const params = new URLSearchParams(window.location.search);
+      const err = params.get('error');
+      if (err) {
+        const box = document.getElementById('error-box');
+        box.textContent = 'Authentication error: ' + err;
+        box.classList.remove('hidden');
+      }
+      try {
+        const res = await fetch('/auth/me', { cache: 'no-store' });
+        const data = await res.json();
+        const statusEl = document.getElementById('oidc-status');
+        const consoleLink = document.getElementById('logto-console-link');
+        if (data.adminEndpoint) consoleLink.href = data.adminEndpoint;
+
+        if (data.mode === 'sso_active') {
+          statusEl.textContent = 'Logto OIDC Active';
+          if (data.authenticated) window.location.href = '/';
+        } else {
+          statusEl.textContent = 'Logto Setup Pending';
+          document.getElementById('sso-btn').classList.add('disabled');
+          document.getElementById('continue-local-btn').classList.remove('hidden');
+          const setup = document.getElementById('setup-box');
+          setup.innerHTML = `
+            <strong>1-Minute Logto OIDC App Setup Required:</strong>
+            <ol>
+              <li>Open <strong>Logto Console</strong> (<code>${data.adminEndpoint || 'http://localhost:3002'}</code>) and create your admin account.</li>
+              <li>Create a <strong>Traditional Web</strong> app named <code>CDE Master Portal</code>.</li>
+              <li>Set Redirect URI: <code>${data.redirectUri}</code></li>
+              <li>Set Post sign-out URI: <code>${data.postLogoutUri}</code></li>
+              <li>Paste <code>LOGTO_APP_ID</code> &amp; <code>LOGTO_APP_SECRET</code> into <code>portal/.env</code> and run <code>docker compose up -d</code>.</li>
+            </ol>
+          `;
+          setup.classList.remove('hidden');
+        }
+      } catch (e) {
+        document.getElementById('oidc-status').textContent = 'Portal API unreachable';
+      }
+    })();
+  </script>
+</body>
+</html>

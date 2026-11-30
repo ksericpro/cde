@@ -26,6 +26,10 @@
     refreshBtn: document.getElementById('refresh-btn'),
     refreshIcon: document.getElementById('refresh-icon'),
     authLabel: document.getElementById('auth-label'),
+    authActionBtn: document.getElementById('auth-action-btn'),
+    ssoBanner: document.getElementById('sso-setup-banner'),
+    ssoCopyRedirect: document.getElementById('sso-copy-redirect'),
+    ssoOpenConsole: document.getElementById('sso-open-console'),
     kpiUp: document.getElementById('kpi-up'),
     kpiTotal: document.getElementById('kpi-total'),
     kpiDown: document.getElementById('kpi-down'),
@@ -228,6 +232,9 @@
             const displayUrl = url || svc.endpointDisplay || (state.envMode === 'cloudflare' ? 'Internal / LAN only (not exposed via Cloudflare)' : 'Internal Docker service');
 
             const portChips = (svc.ports || []).map((p) => `<span class="chip">${escapeHtml(p)}</span>`).join('');
+            const medallionBadge = svc.medallionTier
+              ? `<span class="chip chip-medallion">${escapeHtml(svc.medallionTier)}</span>`
+              : '';
             const lanOnlyBadge =
               state.envMode === 'cloudflare' && !url
                 ? `<span class="chip chip-lan">LAN / Internal Only</span>`
@@ -258,6 +265,7 @@
                 </div>
                 <p class="card-desc">${escapeHtml(svc.description)}</p>
                 <div class="card-meta">
+                  ${medallionBadge}
                   <span class="chip">${escapeHtml(svc.protocol)}</span>
                   ${portChips}
                   ${lanOnlyBadge}
@@ -541,7 +549,24 @@
     els.lanInput.value = state.lanHost;
 
     const auth = state.config.app.auth;
-    els.authLabel.textContent = auth.ssoEnabled ? `${auth.role} · Logto SSO` : `${auth.role} · Local`;
+    const userRole = (auth.user && auth.user.roles && auth.user.roles[0]) || 'ADMIN';
+    if (auth.mode === 'sso_active') {
+      const displayName = (auth.user && auth.user.name) || 'User';
+      els.authLabel.textContent = `${displayName} · ${userRole}`;
+      els.authActionBtn.textContent = 'Sign Out';
+      els.authActionBtn.href = '/auth/logout';
+      els.authActionBtn.classList.remove('hidden');
+    } else if (auth.mode === 'setup_required') {
+      els.authLabel.textContent = `${userRole} · Logto Setup`;
+      els.authActionBtn.textContent = 'Login Page';
+      els.authActionBtn.href = '/login';
+      els.authActionBtn.classList.remove('hidden');
+      els.ssoBanner.classList.remove('hidden');
+      if (auth.adminEndpoint) els.ssoOpenConsole.href = auth.adminEndpoint;
+      els.ssoCopyRedirect.addEventListener('click', () => copyText(auth.redirectUri));
+    } else {
+      els.authLabel.textContent = `${userRole} · Local`;
+    }
 
     const initialEnv = detectDefaultEnv(state.config.app.lanHost);
     els.lanInput.value = state.lanHost;
