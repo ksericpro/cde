@@ -1,0 +1,424 @@
+{
+  "info": {
+    "_postman_id": "cde-brick-pipeline-v1",
+    "name": "CDE Building Vertical — Brick Ontology, KG & Power Datamart Pipeline",
+    "description": "End-to-end API test suite for Standard Webhooks HMAC-SHA256 ingestion, CloudEvents 1.0 deduplication, Brick semantic context queries, PostgreSQL Knowledge Graph (kg) traversal, and smart_building Gold Datamart rollups.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "1. Ingest Power Loss Event (POST /v1/power-events)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const secretRaw = pm.environment.get('webhook_secret') || '';",
+              "const keyWords = CryptoJS.enc.Base64.parse(secretRaw.replace(/^whsec_/, ''));",
+              "const webhookId = 'msg_' + pm.variables.replaceIn('{{$guid}}').replace(/-/g, '');",
+              "const webhookTimestamp = Math.floor(Date.now() / 1000).toString();",
+              "const resolvedBody = pm.variables.replaceIn(pm.request.body.raw);",
+              "pm.request.body.raw = resolvedBody;",
+              "const signedPayload = `${webhookId}.${webhookTimestamp}.${resolvedBody}`;",
+              "const sigB64 = CryptoJS.HmacSHA256(signedPayload, keyWords).toString(CryptoJS.enc.Base64);",
+              "pm.request.headers.upsert({ key: 'webhook-id', value: webhookId });",
+              "pm.request.headers.upsert({ key: 'webhook-timestamp', value: webhookTimestamp });",
+              "pm.request.headers.upsert({ key: 'webhook-signature', value: `v1,${sigB64}` });"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status code is 200 OK', function () {",
+              "    pm.response.to.have.status(200);",
+              "});",
+              "pm.test('Event enriched with Brick Breaker_Panel context', function () {",
+              "    const body = pm.response.json();",
+              "    pm.expect(['accepted', 'duplicate']).to.include(body.status);",
+              "    pm.expect(body.brick_context.equipment_uri).to.eql('urn:brick:site:SCH042:equip:DB-2A');",
+              "    pm.expect(body.brick_context.equipment_class).to.eql('brick:Breaker_Panel');",
+              "    pm.expect(body.is_simulated).to.eql(false);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"specversion\":\"1.0\",\"id\":\"{{loss_event_id}}\",\"source\":\"//iot-platform/schools/{{school_id}}\",\"type\":\"sg.cde.power.alert.raised.v1\",\"subject\":\"{{sensor_id}}\",\"time\":\"2026-11-30T06:30:00Z\",\"datacontenttype\":\"application/json\",\"data\":{\"sensor_id\":\"{{sensor_id}}\",\"school_id\":\"{{school_id}}\",\"power_status\":\"OFF\",\"alert_type\":\"POWER_LOSS\",\"severity\":\"HIGH\",\"location\":{\"building\":\"Block A\",\"level\":\"2\",\"room\":\"Electrical Room 2-01\",\"panel\":\"DB-2A\"},\"measurements\":{\"voltage_v\":0.0},\"simulated\":false}}"
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/power-events",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "power-events"]
+        }
+      }
+    },
+    {
+      "name": "2. Ingest Power Restored Event (POST /v1/power-events)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const secretRaw = pm.environment.get('webhook_secret') || '';",
+              "const keyWords = CryptoJS.enc.Base64.parse(secretRaw.replace(/^whsec_/, ''));",
+              "const webhookId = 'msg_' + pm.variables.replaceIn('{{$guid}}').replace(/-/g, '');",
+              "const webhookTimestamp = Math.floor(Date.now() / 1000).toString();",
+              "const resolvedBody = pm.variables.replaceIn(pm.request.body.raw);",
+              "pm.request.body.raw = resolvedBody;",
+              "const signedPayload = `${webhookId}.${webhookTimestamp}.${resolvedBody}`;",
+              "const sigB64 = CryptoJS.HmacSHA256(signedPayload, keyWords).toString(CryptoJS.enc.Base64);",
+              "pm.request.headers.upsert({ key: 'webhook-id', value: webhookId });",
+              "pm.request.headers.upsert({ key: 'webhook-timestamp', value: webhookTimestamp });",
+              "pm.request.headers.upsert({ key: 'webhook-signature', value: `v1,${sigB64}` });"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status code is 200 OK', function () {",
+              "    pm.response.to.have.status(200);",
+              "});",
+              "pm.test('Power Restored event accepted with Brick context', function () {",
+              "    const body = pm.response.json();",
+              "    pm.expect(['accepted', 'duplicate']).to.include(body.status);",
+              "    pm.expect(body.brick_context.room_uri).to.eql('urn:brick:site:SCH042:room:Electrical_Room_2-01');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"specversion\":\"1.0\",\"id\":\"{{restored_event_id}}\",\"source\":\"//iot-platform/schools/{{school_id}}\",\"type\":\"sg.cde.power.status.changed.v1\",\"subject\":\"{{sensor_id}}\",\"time\":\"2026-11-30T06:37:00Z\",\"datacontenttype\":\"application/json\",\"data\":{\"sensor_id\":\"{{sensor_id}}\",\"school_id\":\"{{school_id}}\",\"power_status\":\"ON\",\"alert_type\":\"POWER_RESTORED\",\"severity\":\"INFO\",\"location\":{\"building\":\"Block A\",\"level\":\"2\",\"room\":\"Electrical Room 2-01\",\"panel\":\"DB-2A\"},\"measurements\":{\"voltage_v\":230.4},\"simulated\":false}}"
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/power-events",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "power-events"]
+        }
+      }
+    },
+    {
+      "name": "3. Idempotency Check — Duplicate (source, id) Returns 200 Deduplicated",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const secretRaw = pm.environment.get('webhook_secret') || '';",
+              "const keyWords = CryptoJS.enc.Base64.parse(secretRaw.replace(/^whsec_/, ''));",
+              "const webhookId = 'msg_retry_' + pm.variables.replaceIn('{{$guid}}').replace(/-/g, '');",
+              "const webhookTimestamp = Math.floor(Date.now() / 1000).toString();",
+              "const resolvedBody = pm.variables.replaceIn(pm.request.body.raw);",
+              "pm.request.body.raw = resolvedBody;",
+              "const signedPayload = `${webhookId}.${webhookTimestamp}.${resolvedBody}`;",
+              "const sigB64 = CryptoJS.HmacSHA256(signedPayload, keyWords).toString(CryptoJS.enc.Base64);",
+              "pm.request.headers.upsert({ key: 'webhook-id', value: webhookId });",
+              "pm.request.headers.upsert({ key: 'webhook-timestamp', value: webhookTimestamp });",
+              "pm.request.headers.upsert({ key: 'webhook-signature', value: `v1,${sigB64}` });"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Duplicate CloudEvent returns 200 OK with deduplicated=true', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.status).to.eql('duplicate');",
+              "    pm.expect(body.deduplicated).to.eql(true);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"specversion\":\"1.0\",\"id\":\"{{loss_event_id}}\",\"source\":\"//iot-platform/schools/{{school_id}}\",\"type\":\"sg.cde.power.alert.raised.v1\",\"subject\":\"{{sensor_id}}\",\"time\":\"2026-11-30T06:30:00Z\",\"datacontenttype\":\"application/json\",\"data\":{\"sensor_id\":\"{{sensor_id}}\",\"school_id\":\"{{school_id}}\",\"power_status\":\"OFF\",\"alert_type\":\"POWER_LOSS\",\"severity\":\"HIGH\",\"location\":{\"building\":\"Block A\",\"level\":\"2\",\"room\":\"Electrical Room 2-01\",\"panel\":\"DB-2A\"},\"measurements\":{\"voltage_v\":0.0},\"simulated\":false}}"
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/power-events",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "power-events"]
+        }
+      }
+    },
+    {
+      "name": "4. Replay & Signature Rejection Check (Expect 401 Unauthorized)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const secretRaw = pm.environment.get('webhook_secret') || '';",
+              "const keyWords = CryptoJS.enc.Base64.parse(secretRaw.replace(/^whsec_/, ''));",
+              "const webhookId = 'msg_expired_' + pm.variables.replaceIn('{{$guid}}').replace(/-/g, '');",
+              "// Intentionally expired (> 300s replay window)",
+              "const expiredTimestamp = (Math.floor(Date.now() / 1000) - 600).toString();",
+              "const resolvedBody = pm.variables.replaceIn(pm.request.body.raw);",
+              "pm.request.body.raw = resolvedBody;",
+              "const signedPayload = `${webhookId}.${expiredTimestamp}.${resolvedBody}`;",
+              "const sigB64 = CryptoJS.HmacSHA256(signedPayload, keyWords).toString(CryptoJS.enc.Base64);",
+              "pm.request.headers.upsert({ key: 'webhook-id', value: webhookId });",
+              "pm.request.headers.upsert({ key: 'webhook-timestamp', value: expiredTimestamp });",
+              "pm.request.headers.upsert({ key: 'webhook-signature', value: `v1,${sigB64}` });"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Expired webhook timestamp rejected with 401 Unauthorized', function () {",
+              "    pm.response.to.have.status(401);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"specversion\":\"1.0\",\"id\":\"evt-replay-check\",\"source\":\"//iot-platform/schools/{{school_id}}\",\"type\":\"sg.cde.power.alert.raised.v1\",\"subject\":\"{{sensor_id}}\",\"time\":\"2026-11-30T06:30:00Z\",\"datacontenttype\":\"application/json\",\"data\":{\"sensor_id\":\"{{sensor_id}}\",\"school_id\":\"{{school_id}}\",\"power_status\":\"OFF\",\"alert_type\":\"POWER_LOSS\",\"severity\":\"HIGH\",\"measurements\":{\"voltage_v\":0.0},\"simulated\":false}}"
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/power-events",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "power-events"]
+        }
+      }
+    },
+    {
+      "name": "5. List Sensor Inventory (GET /v1/sensors)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status code is 200 OK', function () {",
+              "    pm.response.to.have.status(200);",
+              "});",
+              "pm.test('Sensor inventory contains SENSOR-DB1-017', function () {",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.count).to.be.above(0);",
+              "    const ids = body.sensors.map(s => s.sensor_id);",
+              "    pm.expect(ids).to.include('SENSOR-DB1-017');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/sensors?school_id={{school_id}}",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "sensors"],
+          "query": [
+            { "key": "school_id", "value": "{{school_id}}" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "6. Query Sensor Brick Context (GET /v1/sensors/SENSOR-DB1-017/status)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status code is 200 OK', function () {",
+              "    pm.response.to.have.status(200);",
+              "});",
+              "pm.test('Latest status is ON with full Brick context', function () {",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.power_status).to.eql('ON');",
+              "    pm.expect(body.voltage_v).to.eql(230.4);",
+              "    pm.expect(body.brick_context.building_uri).to.eql('urn:brick:site:SCH042:building:Block_A');",
+              "    pm.expect(body.brick_context.points.alarm_uri).to.include('Power_Alarm');",
+              "    pm.expect(body.brick_context.points.status_uri).to.include('Status');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/sensors/{{sensor_id}}/status",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "sensors", "{{sensor_id}}", "status"]
+        }
+      }
+    },
+    {
+      "name": "7. Query Historical Power Events (GET /v1/power-events)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status code is 200 OK and returns deduplicated events', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.count).to.eql(2);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/power-events?school_id={{school_id}}&limit=10",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "power-events"],
+          "query": [
+            { "key": "school_id", "value": "{{school_id}}" },
+            { "key": "limit", "value": "10" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "8. Query School/Building Gold Datamart (GET /v1/datamart/schools/SCH042/summary)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status code is 200 OK', function () {",
+              "    pm.response.to.have.status(200);",
+              "});",
+              "pm.test('Gold Datamart matches expected SCH042 rollups without double-counting', function () {",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.school_id).to.eql('SCH042');",
+              "    pm.expect(body.building_name).to.eql('Block A');",
+              "    pm.expect(body.brick_building_uri).to.eql('urn:brick:site:SCH042:building:Block_A');",
+              "    pm.expect(body.granularity).to.eql('HOURLY');",
+              "    const eq = body.metrics_by_equipment[0];",
+              "    pm.expect(eq.total_events).to.eql(2);",
+              "    pm.expect(eq.power_loss_count).to.eql(1);",
+              "    pm.expect(eq.power_restored_count).to.eql(1);",
+              "    pm.expect(eq.avg_voltage_v).to.eql(115.2);",
+              "    pm.expect(eq.min_voltage_v).to.eql(0.0);",
+              "    pm.expect(eq.latest_power_status).to.eql('ON');",
+              "    pm.expect(eq.downtime_seconds).to.eql(420);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/datamart/schools/{{school_id}}/summary?building_id={{building_id}}&granularity=HOURLY",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "datamart", "schools", "{{school_id}}", "summary"],
+          "query": [
+            { "key": "building_id", "value": "{{building_id}}" },
+            { "key": "granularity", "value": "HOURLY" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "9. Knowledge Graph Blast Radius (GET /v1/kg/assets/DB-2A/impact)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('KG downstream FEEDS impact finds UPS-2A', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.impacted_count).to.be.above(0);",
+              "    pm.expect(body.impacted_assets[0].label).to.eql('UPS-2A');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/kg/assets/{{equipment_uri}}/impact",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "kg", "assets", "{{equipment_uri}}", "impact"]
+        }
+      }
+    },
+    {
+      "name": "10. Knowledge Graph Root Cause (GET /v1/kg/assets/DB-2A/root-cause)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('KG upstream FEEDS root-cause finds MSB-A', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.upstream_count).to.be.above(0);",
+              "    pm.expect(body.upstream_assets[0].label).to.eql('MSB-A');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/kg/assets/{{equipment_uri}}/root-cause",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "kg", "assets", "{{equipment_uri}}", "root-cause"]
+        }
+      }
+    }
+  ]
+}

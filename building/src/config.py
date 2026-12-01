@@ -1,0 +1,61 @@
+"""Application configuration for the CDE Building Vertical pipeline."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BASE_DIR = Path(__file__).resolve().parents[1]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=str(BASE_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_host: str = "0.0.0.0"
+    app_port: int = 8095
+    log_level: str = "INFO"
+
+    # Standard Webhooks signing secret (whsec_<base64>)
+    webhook_secret: str = "whsec_Y2RlLWxvY2FsLWRldi13ZWJob29rLXNlY3JldC0yMDI2"
+    webhook_tolerance_seconds: int = 300
+
+    # Storage backend: "memory" or "postgres"
+    storage_backend: str = "memory"
+    database_url: str = "postgresql://cdeadmin:cdepassword123@localhost:5433/cde_datamart"
+
+    # Redis (optional hot-path cache & stream publisher)
+    redis_enabled: bool = False
+    redis_url: str = "redis://localhost:6380/2"
+    redis_stream_live: str = "cde:building:power:enriched"
+    redis_stream_simulated: str = "cde:building:power:simulated"
+
+    # MinIO / Local Lakehouse
+    minio_enabled: bool = False
+    minio_endpoint: str = "http://localhost:9000"
+    minio_access_key: str = "cdeadmin"
+    minio_secret_key: str = "cdepassword123"
+    minio_bucket_raw: str = "lake-raw"
+    minio_bucket_curated: str = "lake-curated"
+    minio_bucket_publish: str = "lake-publish"
+    local_lake_dir: str = str(BASE_DIR / ".lake")
+
+    # MQTT (optional live subscriber on cde-mosquitto)
+    mqtt_enabled: bool = False
+    mqtt_host: str = "localhost"
+    mqtt_port: int = 1883
+    mqtt_username: str | None = None
+    mqtt_password: str | None = None
+    mqtt_topic: str = "schools/+/power/+/events"
+
+    # Ontology
+    ontology_ttl_path: str = str(BASE_DIR / "ontology" / "building_schema.ttl")
+    ontology_version: str = "1.4.0"
+
+
+def get_settings() -> Settings:
+    return Settings()

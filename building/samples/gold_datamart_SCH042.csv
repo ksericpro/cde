@@ -1,0 +1,2 @@
+school_id,building_name,brick_building_uri,time_bucket,granularity,is_simulated,level,room_name,brick_room_uri,panel_name,brick_equipment_uri,brick_class,sensor_id,total_events,power_loss_count,power_restored_count,avg_voltage_v,min_voltage_v,latest_power_status,downtime_seconds
+SCH042,Block A,urn:brick:site:SCH042:building:Block_A,2026-11-30T06:00:00Z,HOURLY,False,2,Electrical Room 2-01,urn:brick:site:SCH042:room:Electrical_Room_2-01,DB-2A,urn:brick:site:SCH042:equip:DB-2A,brick:Breaker_Panel,SENSOR-DB1-017,2,1,1,115.2,0.0,ON,420

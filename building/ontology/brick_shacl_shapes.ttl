@@ -1,0 +1,78 @@
+@prefix sh:    <http://www.w3.org/ns/shacl#> .
+@prefix brick: <https://brickschema.org/schema/Brick#> .
+@prefix ref:   <https://brickschema.org/schema/Brick/ref#> .
+@prefix cde:   <https://cde.somesolutions.xyz/schema/building#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+
+# =============================================================================
+# CDE Building Vertical — Custom SHACL Shapes
+# Enforces CDE-specific modeling guarantees alongside Brick's built-in shapes:
+#   1. Site must declare cde:schoolId and at least one Building via brick:hasPart
+#   2. Breaker_Panel must declare brick:hasLocation -> brick:Room
+#   3. Spatial Locations must NOT use brick:hasLocation on other Locations
+#   4. Monitoring points must link to Equipment via brick:isPointOf and declare
+#      a ref:TimeseriesReference with ref:hasTimeseriesId
+# =============================================================================
+
+cde:SiteShape a sh:NodeShape ;
+    sh:targetClass brick:Site ;
+    sh:property [
+        sh:path cde:schoolId ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:message "Every brick:Site must have exactly one cde:schoolId." ;
+    ] ;
+    sh:property [
+        sh:path brick:hasPart ;
+        sh:class brick:Building ;
+        sh:minCount 1 ;
+        sh:message "Every brick:Site must contain at least one brick:Building via brick:hasPart." ;
+    ] .
+
+cde:BreakerPanelShape a sh:NodeShape ;
+    sh:targetClass brick:Breaker_Panel ;
+    sh:property [
+        sh:path rdfs:label ;
+        sh:minCount 1 ;
+        sh:message "Every brick:Breaker_Panel must have an rdfs:label." ;
+    ] ;
+    sh:property [
+        sh:path brick:hasLocation ;
+        sh:class brick:Room ;
+        sh:minCount 1 ;
+        sh:message "Every brick:Breaker_Panel must link to a brick:Room via brick:hasLocation." ;
+    ] .
+
+cde:LocationNoHasLocationShape a sh:NodeShape ;
+    sh:targetClass brick:Room ;
+    sh:property [
+        sh:path brick:hasLocation ;
+        sh:maxCount 0 ;
+        sh:message "brick:Room must be linked via brick:hasPart from Floor/Building, not brick:hasLocation." ;
+    ] .
+
+cde:TimeseriesReferenceShape a sh:NodeShape ;
+    sh:targetClass ref:TimeseriesReference ;
+    sh:property [
+        sh:path ref:hasTimeseriesId ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:message "Every ref:TimeseriesReference must specify exactly one ref:hasTimeseriesId." ;
+    ] .
+
+cde:PowerAlarmPointShape a sh:NodeShape ;
+    sh:targetClass brick:Power_Alarm ;
+    sh:property [
+        sh:path brick:isPointOf ;
+        sh:minCount 1 ;
+        sh:message "Every brick:Power_Alarm must link to equipment via brick:isPointOf." ;
+    ] ;
+    sh:property [
+        sh:path ref:hasExternalReference ;
+        sh:class ref:TimeseriesReference ;
+        sh:minCount 1 ;
+        sh:message "Every brick:Power_Alarm must declare a ref:TimeseriesReference." ;
+    ] .

@@ -1,0 +1,366 @@
+"""FastAPI OpenAPI 3.1 service for CDE Building Vertical (Ingestion, Serving & Knowledge Graph)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Header, HTTPException, Query, Request, status
+from pydantic import ValidationError
+
+from src.config import Settings, get_settings
+from src.enrichment_worker import EnrichmentWorker
+from src.models import (
+    BrickContext,
+    BrickPointsContext,
+    BuildingSummaryResponse,
+    CloudEventPower,
+    EquipmentMetric,
+    Granularity,
+    IngestResponse,
+)
+from src.security import WebhookVerificationError, verify_webhook_signature
+from src.storage import BronzeLakeWriter, MemoryStore, PostgresStore
+
+
+def _format_utc(val: Any) -> str:
+    if isinstance(val, datetime):
+        dt = val if val.tzinfo else val.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return str(val)
+
+
+def create_app(
+    settings: Settings | None = None,
+    store: MemoryStore | PostgresStore | None = None,
+) -> FastAPI:
+    cfg = settings or get_settings()
+
+    if store is None:
+        if cfg.storage_backend.lower() == "postgres":
+            store = PostgresStore(cfg.database_url)
+        else:
+            store = MemoryStore(ttl_path=Path(cfg.ontology_ttl_path))
+
+    worker = EnrichmentWorker(
+        settings=cfg,
+        store=store,
+        bronze_writer=BronzeLakeWriter(cfg),
+    )
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        stop_event = asyncio.Event()
+        mqtt_task: asyncio.Task[None] | None = None
+        if cfg.mqtt_enabled:
+            mqtt_task = asyncio.create_task(worker.run_mqtt_consumer(stop_event))
+        try:
+            yield
+        finally:
+            stop_event.set()
+            if mqtt_task:
+                mqtt_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await mqtt_task
+
+    app = FastAPI(
+        title="CDE Building Vertical — Power Monitoring, Brick Ontology & KG API",
+        version="1.0.0",
+        description=(
+            "Vendor-agnostic CloudEvents 1.0 ingestion, Standard Webhooks HMAC-SHA256 verification, "
+            "Brick Schema semantic enrichment, PostgreSQL Knowledge Graph traversal, and Gold Datamart API."
+        ),
+        lifespan=lifespan,
+    )
+    app.state.settings = cfg
+    app.state.store = store
+    app.state.worker = worker
+
+    @app.get("/health", tags=["Health"])
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "service": "cde-building-vertical",
+            "storage_backend": cfg.storage_backend,
+            "ontology_version": cfg.ontology_version,
+            "mqtt_enabled": cfg.mqtt_enabled,
+        }
+
+    @app.post(
+        "/v1/power-events",
+        response_model=IngestResponse,
+        tags=["Ingestion"],
+        summary="Ingest a signed CloudEvents 1.0 power event",
+    )
+    async def ingest_power_event(
+        request: Request,
+        webhook_id: str | None = Header(default=None, alias="webhook-id"),
+        webhook_timestamp: str | None = Header(default=None, alias="webhook-timestamp"),
+        webhook_signature: str | None = Header(default=None, alias="webhook-signature"),
+    ) -> IngestResponse:
+        raw_body = await request.body()
+
+        try:
+            verify_webhook_signature(
+                secret=cfg.webhook_secret,
+                raw_body=raw_body,
+                webhook_id=webhook_id,
+                webhook_timestamp=webhook_timestamp,
+                webhook_signature=webhook_signature,
+                tolerance_seconds=cfg.webhook_tolerance_seconds,
+            )
+        except WebhookVerificationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=str(exc),
+            ) from exc
+
+        try:
+            event = CloudEventPower.model_validate_json(raw_body)
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=exc.errors(),
+            ) from exc
+
+        return await worker.process_event(event, webhook_id=webhook_id)
+
+    @app.get(
+        "/v1/sensors",
+        tags=["Inventory"],
+        summary="List registered building sensors with Brick hierarchy mappings",
+    )
+    async def list_sensors(
+        school_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        sensors = store.list_sensors(school_id=school_id)
+        return {
+            "count": len(sensors),
+            "sensors": sensors,
+        }
+
+    @app.get(
+        "/v1/sensors/{sensor_id}/status",
+        tags=["Inventory"],
+        summary="Get latest power status for a sensor enriched with Brick context",
+    )
+    async def get_sensor_status(sensor_id: str) -> dict[str, Any]:
+        record = store.get_sensor_status(sensor_id)
+        if not record:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No telemetry recorded yet for sensor '{sensor_id}'.",
+            )
+
+        brick_ctx = BrickContext(
+            site_uri=record["brick_site_uri"],
+            building_uri=record["brick_building_uri"],
+            floor_uri=record["brick_floor_uri"],
+            room_uri=record["brick_room_uri"],
+            equipment_uri=record["brick_equipment_uri"],
+            equipment_class=record["brick_equipment_class"],
+            points=BrickPointsContext(
+                alarm_uri=record.get("alarm_point_uri"),
+                status_uri=record.get("status_point_uri"),
+                voltage_uri=record.get("voltage_point_uri"),
+            ),
+            ontology_version=record.get("ontology_version", cfg.ontology_version),
+        )
+
+        return {
+            "sensor_id": record["sensor_id"],
+            "school_id": record["school_id"],
+            "power_status": record["power_status"],
+            "alert_type": record["alert_type"],
+            "severity": record["severity"],
+            "voltage_v": record.get("voltage_v"),
+            "is_simulated": bool(record["is_simulated"]),
+            "last_event_id": record["last_event_id"],
+            "last_event_time": _format_utc(record["last_event_time"]),
+            "location": {
+                "building_id": record.get("building_id"),
+                "building_name": record.get("building_name"),
+                "level": record.get("level"),
+                "room_name": record.get("room_name"),
+                "panel_name": record.get("panel_name"),
+            },
+            "brick_context": brick_ctx.model_dump(),
+        }
+
+    @app.get(
+        "/v1/power-events",
+        tags=["Historical Telemetry"],
+        summary="Query historical enriched power events with cursor pagination",
+    )
+    async def list_power_events(
+        school_id: str | None = Query(default=None),
+        from_ts: datetime | None = Query(default=None, alias="from"),
+        to_ts: datetime | None = Query(default=None, alias="to"),
+        simulated: bool | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=500),
+        cursor: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        rows, next_cursor = store.query_power_events(
+            school_id=school_id,
+            from_dt=from_ts,
+            to_dt=to_ts,
+            simulated=simulated,
+            limit=limit,
+            cursor=cursor,
+        )
+        return {
+            "count": len(rows),
+            "next_cursor": next_cursor,
+            "events": [
+                {
+                    **r,
+                    "event_time": _format_utc(r["event_time"]),
+                }
+                for r in rows
+            ],
+        }
+
+    def _build_summary_response(
+        rows: list[dict[str, Any]],
+        granularity: Granularity,
+        include_simulated: bool,
+    ) -> BuildingSummaryResponse:
+        if not rows:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No Gold datamart rollups found for the requested scope.",
+            )
+        # Group by the latest time_bucket matching the scope
+        latest_bucket = _format_utc(rows[0]["time_bucket"])
+        bucket_rows = [r for r in rows if _format_utc(r["time_bucket"]) == latest_bucket]
+        first = bucket_rows[0]
+
+        metrics = [
+            EquipmentMetric(
+                level=str(r["level"]),
+                room_name=str(r["room_name"]),
+                brick_room_uri=str(r["brick_room_uri"]),
+                panel_name=str(r["panel_name"]),
+                brick_equipment_uri=str(r["brick_equipment_uri"]),
+                brick_class=str(r["brick_class"]),
+                sensor_id=str(r["sensor_id"]),
+                total_events=int(r["total_events"]),
+                power_loss_count=int(r["power_loss_count"]),
+                power_restored_count=int(r["power_restored_count"]),
+                avg_voltage_v=round(float(r["avg_voltage_v"]), 2) if r.get("avg_voltage_v") is not None else None,
+                min_voltage_v=round(float(r["min_voltage_v"]), 2) if r.get("min_voltage_v") is not None else None,
+                latest_power_status=str(r["latest_power_status"]),
+                downtime_seconds=int(r["downtime_seconds"]),
+            )
+            for r in bucket_rows
+        ]
+
+        return BuildingSummaryResponse(
+            school_id=str(first["school_id"]),
+            building_name=str(first["building_name"]),
+            brick_building_uri=str(first["brick_building_uri"]),
+            time_bucket=latest_bucket,
+            granularity=granularity.value,
+            is_simulated=bool(first["is_simulated"]) if include_simulated else False,
+            metrics_by_equipment=metrics,
+        )
+
+    @app.get(
+        "/v1/datamart/schools/{school_id}/summary",
+        response_model=BuildingSummaryResponse,
+        tags=["Gold Datamart"],
+        summary="Query smart_building Gold rollups for a school (optionally filtered by building_id)",
+    )
+    async def get_school_datamart_summary(
+        school_id: str,
+        building_id: str | None = Query(default=None),
+        granularity: Granularity = Query(default=Granularity.HOURLY),
+        include_simulated: bool = Query(default=False),
+    ) -> BuildingSummaryResponse:
+        rows = store.query_gold_rollups(
+            school_id=school_id,
+            building_id=building_id,
+            granularity=granularity.value,
+            include_simulated=include_simulated,
+        )
+        return _build_summary_response(rows, granularity, include_simulated)
+
+    @app.get(
+        "/v1/datamart/buildings/{building_id}/summary",
+        response_model=BuildingSummaryResponse,
+        tags=["Gold Datamart"],
+        summary="Alias: query smart_building Gold rollups by building_id (or school_id)",
+    )
+    async def get_building_datamart_summary(
+        building_id: str,
+        granularity: Granularity = Query(default=Granularity.HOURLY),
+        include_simulated: bool = Query(default=False),
+    ) -> BuildingSummaryResponse:
+        rows = store.query_gold_rollups(
+            building_id=building_id,
+            granularity=granularity.value,
+            include_simulated=include_simulated,
+        )
+        if not rows:
+            rows = store.query_gold_rollups(
+                school_id=building_id,
+                granularity=granularity.value,
+                include_simulated=include_simulated,
+            )
+        return _build_summary_response(rows, granularity, include_simulated)
+
+    @app.get(
+        "/v1/kg/assets/{asset_uri:path}/impact",
+        tags=["Knowledge Graph"],
+        summary="Traverse downstream blast radius (FEEDS*) from an asset in the CDE Knowledge Graph",
+    )
+    async def get_asset_impact(
+        asset_uri: str,
+        relation_type: str = Query(default="FEEDS"),
+        max_hops: int = Query(default=6, ge=1, le=12),
+    ) -> dict[str, Any]:
+        impacted = store.traverse_kg(
+            asset_uri,
+            direction="downstream",
+            relation_type=relation_type,
+            max_hops=max_hops,
+        )
+        return {
+            "asset_uri": asset_uri,
+            "direction": "downstream",
+            "relation_type": relation_type,
+            "impacted_count": len(impacted),
+            "impacted_assets": impacted,
+        }
+
+    @app.get(
+        "/v1/kg/assets/{asset_uri:path}/root-cause",
+        tags=["Knowledge Graph"],
+        summary="Traverse upstream dependencies (FEEDS*) to trace probable root cause in the CDE Knowledge Graph",
+    )
+    async def get_asset_root_cause(
+        asset_uri: str,
+        relation_type: str = Query(default="FEEDS"),
+        max_hops: int = Query(default=6, ge=1, le=12),
+    ) -> dict[str, Any]:
+        upstream = store.traverse_kg(
+            asset_uri,
+            direction="upstream",
+            relation_type=relation_type,
+            max_hops=max_hops,
+        )
+        return {
+            "asset_uri": asset_uri,
+            "direction": "upstream",
+            "relation_type": relation_type,
+            "upstream_count": len(upstream),
+            "upstream_assets": upstream,
+        }
+
+    return app
+
+
+app = create_app()

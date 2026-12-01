@@ -1,0 +1,431 @@
+"""Comprehensive automated test suite for the CDE Building Vertical pipeline."""
+
+from __future__ import annotations
+
+import csv
+import gzip
+import json
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+
+from etl.bronze_to_silver import run_bronze_to_silver
+from etl.silver_to_gold import (
+    build_nested_building_summary,
+    compute_gold_rollups_from_records,
+    run_silver_to_gold,
+)
+from scripts.sync_brick_mapping import (
+    export_mappings_to_parquet,
+    extract_brick_mappings,
+    extract_kg_nodes_and_edges,
+)
+from scripts.validate_brick import validate_brick_ttl
+from src.api import create_app
+from src.config import Settings
+from src.security import (
+    WebhookVerificationError,
+    compute_signature,
+    sign_webhook_payload,
+    verify_webhook_signature,
+)
+from src.storage import MemoryStore
+
+BASE_DIR = Path(__file__).resolve().parents[1]
+TTL_PATH = BASE_DIR / "ontology" / "building_schema.ttl"
+TEST_SECRET = "whsec_Y2RlLWxvY2FsLWRldi13ZWJob29rLXNlY3JldC0yMDI2"
+
+
+def _make_power_event(
+    *,
+    event_id: str,
+    event_time: str,
+    power_status: str,
+    alert_type: str,
+    voltage_v: float,
+    sensor_id: str = "SENSOR-DB1-017",
+    school_id: str = "SCH042",
+    simulated: bool = False,
+) -> dict:
+    return {
+        "specversion": "1.0",
+        "id": event_id,
+        "source": f"//iot-platform/schools/{school_id}",
+        "type": "sg.cde.power.alert.raised.v1" if alert_type == "POWER_LOSS" else "sg.cde.power.status.changed.v1",
+        "subject": sensor_id,
+        "time": event_time,
+        "datacontenttype": "application/json",
+        "data": {
+            "sensor_id": sensor_id,
+            "school_id": school_id,
+            "power_status": power_status,
+            "alert_type": alert_type,
+            "severity": "HIGH" if alert_type == "POWER_LOSS" else "INFO",
+            "location": {
+                "building": "Block A",
+                "level": "2",
+                "room": "Electrical Room 2-01",
+                "panel": "DB-2A",
+            },
+            "measurements": {"voltage_v": voltage_v},
+            "simulated": simulated,
+        },
+    }
+
+
+@pytest.fixture()
+def test_app(tmp_path: Path):
+    cfg = Settings(
+        storage_backend="memory",
+        webhook_secret=TEST_SECRET,
+        webhook_tolerance_seconds=300,
+        redis_enabled=False,
+        minio_enabled=False,
+        mqtt_enabled=False,
+        local_lake_dir=str(tmp_path / ".lake"),
+        ontology_ttl_path=str(TTL_PATH),
+    )
+    store = MemoryStore(ttl_path=TTL_PATH)
+    return create_app(settings=cfg, store=store)
+
+
+# -----------------------------------------------------------------------------
+# 1. Brick Ontology Validation & SPARQL Sync
+# -----------------------------------------------------------------------------
+
+def test_brick_ttl_passes_shacl_and_class_validation() -> None:
+    report = validate_brick_ttl(TTL_PATH)
+    assert report.valid, (
+        f"Brick validation failed: unknown={report.unknown_brick_classes}, "
+        f"disjoint={report.disjoint_violations}, shacl={report.shacl_report_text}, "
+        f"brickschema={report.brickschema_report_text}"
+    )
+    assert "Breaker_Panel" in report.brick_classes_checked
+    assert "Power_Alarm" in report.brick_classes_checked
+    assert "Status" in report.brick_classes_checked
+    assert "Voltage_Sensor" in report.brick_classes_checked
+    assert report.disjoint_violations == []
+
+
+def test_brick_validator_catches_disjoint_point_violation(tmp_path: Path) -> None:
+    bad_ttl = tmp_path / "bad_disjoint.ttl"
+    bad_ttl.write_text(
+        """
+        @prefix brick: <https://brickschema.org/schema/Brick#> .
+        <urn:test:bad_point> a brick:Power_Alarm, brick:Status .
+        """,
+        encoding="utf-8",
+    )
+    report = validate_brick_ttl(bad_ttl)
+    assert not report.valid
+    assert len(report.disjoint_violations) == 1
+
+
+def test_sparql_extracts_brick_mapping_and_kg() -> None:
+    mappings = extract_brick_mappings(TTL_PATH)
+    assert len(mappings) == 1
+    m = mappings[0]
+    assert m["school_id"] == "SCH042"
+    assert m["sensor_id"] == "SENSOR-DB1-017"
+    assert m["building_name"] == "Block A"
+    assert m["level"] == "2"
+    assert m["room_name"] == "Electrical Room 2-01"
+    assert m["panel_name"] == "DB-2A"
+    assert m["brick_building_uri"] == "urn:brick:site:SCH042:building:Block_A"
+    assert m["brick_room_uri"] == "urn:brick:site:SCH042:room:Electrical_Room_2-01"
+    assert m["brick_equipment_uri"] == "urn:brick:site:SCH042:equip:DB-2A"
+    assert m["brick_equipment_class"] == "brick:Breaker_Panel"
+    assert m["alarm_point_uri"].endswith("SENSOR-DB1-017_Power_Alarm")
+    assert m["status_point_uri"].endswith("SENSOR-DB1-017_Status")
+    assert m["voltage_point_uri"].endswith("SENSOR-DB1-017_Voltage")
+
+    nodes, edges = extract_kg_nodes_and_edges(TTL_PATH)
+    assert len(nodes) >= 10
+    feeds_edges = [(e["source_id"], e["target_id"]) for e in edges if e["relation_type"] == "FEEDS"]
+    assert ("urn:brick:site:SCH042:equip:MSB-A", "urn:brick:site:SCH042:equip:DB-2A") in feeds_edges
+    assert ("urn:brick:site:SCH042:equip:DB-2A", "urn:brick:site:SCH042:equip:UPS-2A") in feeds_edges
+
+
+# -----------------------------------------------------------------------------
+# 2. Standard Webhooks Security & Replay Protection
+# -----------------------------------------------------------------------------
+
+def test_standard_webhooks_signature_valid_rotated_tampered_and_expired() -> None:
+    body = b'{"hello":"world"}'
+    now = int(time.time())
+    headers = sign_webhook_payload(TEST_SECRET, body, webhook_id="msg_1", webhook_timestamp=now)
+
+    # Valid
+    verify_webhook_signature(
+        secret=TEST_SECRET,
+        raw_body=body,
+        webhook_id=headers["webhook-id"],
+        webhook_timestamp=headers["webhook-timestamp"],
+        webhook_signature=headers["webhook-signature"],
+        now_epoch=now,
+    )
+
+    # Rotated multi-signature header
+    rotated_sig = f"v1,invalidBase64Sig== {headers['webhook-signature']}"
+    verify_webhook_signature(
+        secret=TEST_SECRET,
+        raw_body=body,
+        webhook_id=headers["webhook-id"],
+        webhook_timestamp=headers["webhook-timestamp"],
+        webhook_signature=rotated_sig,
+        now_epoch=now,
+    )
+
+    # Tampered body
+    with pytest.raises(WebhookVerificationError):
+        verify_webhook_signature(
+            secret=TEST_SECRET,
+            raw_body=b'{"hello":"tampered"}',
+            webhook_id=headers["webhook-id"],
+            webhook_timestamp=headers["webhook-timestamp"],
+            webhook_signature=headers["webhook-signature"],
+            now_epoch=now,
+        )
+
+    # Expired timestamp (> 300s)
+    expired_ts = now - 600
+    expired_sig = compute_signature(TEST_SECRET, "msg_old", str(expired_ts), body)
+    with pytest.raises(WebhookVerificationError):
+        verify_webhook_signature(
+            secret=TEST_SECRET,
+            raw_body=body,
+            webhook_id="msg_old",
+            webhook_timestamp=str(expired_ts),
+            webhook_signature=expired_sig,
+            now_epoch=now,
+        )
+
+
+# -----------------------------------------------------------------------------
+# 3. End-to-End FastAPI Ingestion, Idempotency, Quarantine, Simulation & KG
+# -----------------------------------------------------------------------------
+
+async def _post_signed(client: httpx.AsyncClient, payload: dict, *, timestamp: int | None = None):
+    raw_body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    headers = sign_webhook_payload(TEST_SECRET, raw_body, webhook_timestamp=timestamp)
+    headers["Content-Type"] = "application/json"
+    return await client.post("/v1/power-events", content=raw_body, headers=headers)
+
+
+async def test_api_end_to_end_ingestion_dedup_quarantine_sim_and_gold(test_app) -> None:
+    transport = httpx.ASGITransport(app=test_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Reject unsigned / expired request
+        ev_loss = _make_power_event(
+            event_id="evt-sch042-0001",
+            event_time="2026-11-30T06:30:00Z",
+            power_status="OFF",
+            alert_type="POWER_LOSS",
+            voltage_v=0.0,
+        )
+        bad_resp = await _post_signed(client, ev_loss, timestamp=int(time.time()) - 900)
+        assert bad_resp.status_code == 401
+
+        # 2. Ingest POWER_LOSS
+        resp1 = await _post_signed(client, ev_loss)
+        assert resp1.status_code == 200
+        b1 = resp1.json()
+        assert b1["status"] == "accepted"
+        assert b1["deduplicated"] is False
+        assert b1["brick_context"]["equipment_uri"] == "urn:brick:site:SCH042:equip:DB-2A"
+        assert b1["enrichment_latency_ms"] < 50.0
+
+        # 3. Ingest POWER_RESTORED (420 seconds later)
+        ev_restored = _make_power_event(
+            event_id="evt-sch042-0002",
+            event_time="2026-11-30T06:37:00Z",
+            power_status="ON",
+            alert_type="POWER_RESTORED",
+            voltage_v=230.4,
+        )
+        resp2 = await _post_signed(client, ev_restored)
+        assert resp2.status_code == 200
+        assert resp2.json()["status"] == "accepted"
+
+        # 4. Idempotency check: replay same (source, id) with fresh signature -> 200 deduplicated
+        resp_dup = await _post_signed(client, ev_loss)
+        assert resp_dup.status_code == 200
+        assert resp_dup.json()["status"] == "duplicate"
+        assert resp_dup.json()["deduplicated"] is True
+
+        # 5. Unmapped sensor -> quarantined, raw Bronze still persisted
+        ev_unknown = _make_power_event(
+            event_id="evt-unknown-0001",
+            event_time="2026-11-30T06:40:00Z",
+            power_status="OFF",
+            alert_type="POWER_LOSS",
+            voltage_v=0.0,
+            sensor_id="SENSOR-UNMAPPED-999",
+        )
+        resp_q = await _post_signed(client, ev_unknown)
+        assert resp_q.status_code == 200
+        assert resp_q.json()["status"] == "quarantined"
+        assert resp_q.json()["quarantined"] is True
+        assert test_app.state.store.has_raw_event("//iot-platform/schools/SCH042", "evt-unknown-0001")
+
+        # 6. Simulated event -> isolated from live stream & production Gold rollups
+        ev_sim = _make_power_event(
+            event_id="evt-sim-0001",
+            event_time="2026-11-30T06:45:00Z",
+            power_status="OFF",
+            alert_type="POWER_LOSS",
+            voltage_v=0.0,
+            simulated=True,
+        )
+        resp_sim = await _post_signed(client, ev_sim)
+        assert resp_sim.status_code == 200
+        published = test_app.state.worker.published_hot_path
+        live_streams = [s for s, _ in published if s == "cde:building:power:enriched"]
+        sim_streams = [s for s, _ in published if s == "cde:building:power:simulated"]
+        assert len(live_streams) == 2
+        assert len(sim_streams) == 1
+
+        # 7. Inventory & Sensor status endpoints
+        inv = await client.get("/v1/sensors?school_id=SCH042")
+        assert inv.status_code == 200
+        assert inv.json()["count"] == 1
+
+        st = await client.get("/v1/sensors/SENSOR-DB1-017/status")
+        assert st.status_code == 200
+        assert st.json()["brick_context"]["room_uri"] == "urn:brick:site:SCH042:room:Electrical_Room_2-01"
+
+        # 8. Cursor-paginated historical events (filter simulated=false -> exactly 2 deduplicated events)
+        p1 = await client.get("/v1/power-events?school_id=SCH042&simulated=false&limit=1")
+        assert p1.status_code == 200
+        assert p1.json()["count"] == 1
+        assert p1.json()["next_cursor"] is not None
+
+        p2 = await client.get(
+            f"/v1/power-events?school_id=SCH042&simulated=false&limit=1&cursor={p1.json()['next_cursor']}"
+        )
+        assert p2.status_code == 200
+        assert p2.json()["count"] == 1
+        assert p2.json()["next_cursor"] is None
+
+        # 9. Gold Datamart endpoint matches samples/gold_datamart_SCH042.json exactly
+        gold_resp = await client.get("/v1/datamart/schools/SCH042/summary?building_id=Block_A&granularity=HOURLY")
+        assert gold_resp.status_code == 200
+        expected_sample = json.loads((BASE_DIR / "samples" / "gold_datamart_SCH042.json").read_text(encoding="utf-8"))
+        assert gold_resp.json() == expected_sample
+
+        # Building alias endpoint also resolves
+        alias_resp = await client.get("/v1/datamart/buildings/Block_A/summary?granularity=HOURLY")
+        assert alias_resp.status_code == 200
+        assert alias_resp.json() == expected_sample
+
+        # 10. Knowledge Graph (kg) multi-hop impact & root-cause traversal
+        impact = await client.get("/v1/kg/assets/urn:brick:site:SCH042:equip:DB-2A/impact")
+        assert impact.status_code == 200
+        assert impact.json()["impacted_count"] == 1
+        assert impact.json()["impacted_assets"][0]["label"] == "UPS-2A"
+
+        root_cause = await client.get("/v1/kg/assets/urn:brick:site:SCH042:equip:DB-2A/root-cause")
+        assert root_cause.status_code == 200
+        assert root_cause.json()["upstream_count"] == 1
+        assert root_cause.json()["upstream_assets"][0]["label"] == "MSB-A"
+
+
+# -----------------------------------------------------------------------------
+# 4. Cold Path Lakehouse ETL & Cross-Hour Downtime Clamping
+# -----------------------------------------------------------------------------
+
+def test_cold_path_bronze_silver_gold_etl_and_cross_hour_downtime(tmp_path: Path) -> None:
+    bronze_dir = tmp_path / "lake-raw" / "building" / "power" / "dt=2026-11-30"
+    bronze_dir.mkdir(parents=True, exist_ok=True)
+
+    # Write duplicate .json.gz + cross-hour outage + unmapped sensor
+    ev_a = _make_power_event(
+        event_id="evt-cross-1",
+        event_time="2026-11-30T05:55:00Z",
+        power_status="OFF",
+        alert_type="POWER_LOSS",
+        voltage_v=0.0,
+    )
+    ev_b = _make_power_event(
+        event_id="evt-cross-2",
+        event_time="2026-11-30T06:05:00Z",
+        power_status="ON",
+        alert_type="POWER_RESTORED",
+        voltage_v=230.0,
+    )
+    ev_unmapped = _make_power_event(
+        event_id="evt-unmapped-1",
+        event_time="2026-11-30T06:10:00Z",
+        power_status="OFF",
+        alert_type="POWER_LOSS",
+        voltage_v=0.0,
+        sensor_id="SENSOR-BAD-001",
+    )
+
+    (bronze_dir / "batch1.json.gz").write_bytes(
+        gzip.compress("\n".join([json.dumps(ev_a), json.dumps(ev_a), json.dumps(ev_b)]).encode("utf-8"))
+    )
+    (bronze_dir / "batch2.jsonl").write_text(json.dumps(ev_unmapped) + "\n", encoding="utf-8")
+
+    dim_parquet = tmp_path / "dim_brick_entities.parquet"
+    export_mappings_to_parquet(extract_brick_mappings(TTL_PATH), dim_parquet)
+
+    silver_dir = tmp_path / "lake-curated" / "building" / "power"
+    stats = run_bronze_to_silver(
+        bronze_root=tmp_path / "lake-raw" / "building" / "power",
+        dim_parquet_path=dim_parquet,
+        silver_root=silver_dir,
+    )
+    assert stats == {
+        "raw_read": 4,
+        "deduplicated": 3,
+        "curated_written": 2,
+        "quarantined_written": 1,
+    }
+
+    gold_dir = tmp_path / "lake-publish" / "building_datamart"
+    gold_rows = run_silver_to_gold(
+        silver_events_dir=silver_dir / "events",
+        gold_root=gold_dir,
+    )
+
+    hourly = {r["time_bucket"]: r for r in gold_rows if r["granularity"] == "HOURLY"}
+    daily = {r["time_bucket"]: r for r in gold_rows if r["granularity"] == "DAILY"}
+
+    # 05:55 -> 06:05 = 300s clamped into 05:00Z hour, 300s clamped into 06:00Z hour, 600s in daily bucket
+    assert hourly["2026-11-30T05:00:00Z"]["downtime_seconds"] == 300
+    assert hourly["2026-11-30T06:00:00Z"]["downtime_seconds"] == 300
+    assert daily["2026-11-30T00:00:00Z"]["downtime_seconds"] == 600
+
+
+def test_sample_artifacts_and_postman_collection_integrity() -> None:
+    sample_json_path = BASE_DIR / "samples" / "gold_datamart_SCH042.json"
+    sample_csv_path = BASE_DIR / "samples" / "gold_datamart_SCH042.csv"
+    assert sample_json_path.exists()
+    assert sample_csv_path.exists()
+
+    sample_json = json.loads(sample_json_path.read_text(encoding="utf-8"))
+    with sample_csv_path.open("r", encoding="utf-8") as fh:
+        csv_rows = list(csv.DictReader(fh))
+    assert len(csv_rows) == 1
+    assert csv_rows[0]["school_id"] == sample_json["school_id"]
+    assert int(csv_rows[0]["downtime_seconds"]) == 420
+    assert float(csv_rows[0]["avg_voltage_v"]) == 115.2
+
+    # Validate Postman v2.1 collection & environment JSON
+    coll = json.loads((BASE_DIR / "postman" / "CDE_Brick_Pipeline.postman_collection.json").read_text(encoding="utf-8"))
+    env = json.loads((BASE_DIR / "postman" / "CDE_Local.postman_environment.json").read_text(encoding="utf-8"))
+    assert coll["info"]["schema"].endswith("/v2.1.0/collection.json")
+    assert len(coll["item"]) == 10
+    post_items = [i for i in coll["item"] if i["request"]["method"] == "POST"]
+    assert len(post_items) == 4
+    for item in post_items:
+        prereq = [e for e in item["event"] if e["listen"] == "prerequest"]
+        assert len(prereq) == 1
+        script_text = "\n".join(prereq[0]["script"]["exec"])
+        assert "pm.variables.replaceIn" in script_text
+        assert "HmacSHA256" in script_text
+    env_keys = {v["key"] for v in env["values"]}
+    assert {"base_url", "webhook_secret", "school_id", "building_id", "sensor_id"}.issubset(env_keys)

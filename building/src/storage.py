@@ -1,0 +1,564 @@
+"""Persistence & Knowledge Graph repositories (MemoryStore + PostgresStore + MinIO/Local Lake)."""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import json
+from collections import deque
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from scripts.sync_brick_mapping import extract_brick_mappings, extract_kg_nodes_and_edges
+from src.config import Settings
+
+
+def _iso_utc(dt: datetime) -> str:
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_dt(val: Any) -> datetime:
+    if isinstance(val, datetime):
+        return val if val.tzinfo else val.replace(tzinfo=timezone.utc)
+    s = str(val).replace("Z", "+00:00")
+    dt = datetime.fromisoformat(s)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def encode_cursor(event_time: datetime, event_id: str) -> str:
+    payload = json.dumps({"t": _iso_utc(event_time), "id": event_id}).encode("utf-8")
+    return base64.urlsafe_b64encode(payload).decode("ascii")
+
+
+def decode_cursor(cursor: str) -> tuple[datetime, str]:
+    raw = base64.urlsafe_b64decode(cursor.encode("ascii"))
+    data = json.loads(raw.decode("utf-8"))
+    return _parse_dt(data["t"]), str(data["id"])
+
+
+class BronzeLakeWriter:
+    """Persists raw CloudEvents JSON as gzip-compressed objects in MinIO or local lake directory."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._s3 = None
+        if settings.minio_enabled:
+            import boto3
+
+            self._s3 = boto3.client(
+                "s3",
+                endpoint_url=settings.minio_endpoint,
+                aws_access_key_id=settings.minio_access_key,
+                aws_secret_access_key=settings.minio_secret_key,
+            )
+
+    def write_raw_event(self, raw_payload: dict[str, Any], event_time: datetime, event_id: str) -> str:
+        dt_part = event_time.astimezone(timezone.utc).strftime("%Y-%m-%d")
+        safe_id = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in event_id)
+        key = f"building/power/dt={dt_part}/{safe_id}.json.gz"
+        compressed = gzip.compress(json.dumps(raw_payload, separators=(",", ":")).encode("utf-8"))
+
+        if self._s3 is not None:
+            self._s3.put_object(
+                Bucket=self.settings.minio_bucket_raw,
+                Key=key,
+                Body=compressed,
+                ContentType="application/gzip",
+            )
+            return f"s3://{self.settings.minio_bucket_raw}/{key}"
+
+        out_path = Path(self.settings.local_lake_dir) / self.settings.minio_bucket_raw / key
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(compressed)
+        return str(out_path)
+
+
+class MemoryStore:
+    """In-memory implementation of ontology, kg, raw, silver, and smart_building tables."""
+
+    def __init__(self, ttl_path: Path | None = None) -> None:
+        self.mappings: dict[tuple[str, str], dict[str, Any]] = {}
+        self.mappings_by_sensor: dict[str, dict[str, Any]] = {}
+        self.kg_nodes: dict[str, dict[str, Any]] = {}
+        self.kg_edges: list[dict[str, Any]] = []
+        self.raw_events: dict[tuple[str, str], dict[str, Any]] = {}
+        self.silver_events: list[dict[str, Any]] = []
+        self.latest_status: dict[str, dict[str, Any]] = {}
+        self.gold_rollups: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+        if ttl_path and ttl_path.exists():
+            self.seed_from_ttl(ttl_path)
+
+    def seed_from_ttl(self, ttl_path: Path) -> None:
+        for m in extract_brick_mappings(ttl_path):
+            self.mappings[(m["school_id"], m["sensor_id"])] = m
+            self.mappings_by_sensor[m["sensor_id"]] = m
+
+        nodes, edges = extract_kg_nodes_and_edges(ttl_path)
+        for n in nodes:
+            self.kg_nodes[n["node_id"]] = n
+        self.kg_edges = list(edges)
+
+    def get_mapping(self, school_id: str, sensor_id: str) -> dict[str, Any] | None:
+        return self.mappings.get((school_id, sensor_id)) or self.mappings_by_sensor.get(sensor_id)
+
+    def list_sensors(self, school_id: str | None = None) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for m in self.mappings.values():
+            if school_id and m["school_id"] != school_id:
+                continue
+            latest = self.latest_status.get(m["sensor_id"])
+            results.append(
+                {
+                    **m,
+                    "latest_status": latest,
+                }
+            )
+        return sorted(results, key=lambda x: (x["school_id"], x["sensor_id"]))
+
+    def has_raw_event(self, source: str, event_id: str) -> bool:
+        return (source, event_id) in self.raw_events
+
+    def insert_raw_event(self, record: dict[str, Any]) -> bool:
+        key = (record["source"], record["event_id"])
+        if key in self.raw_events:
+            return False
+        self.raw_events[key] = record
+        return True
+
+    def insert_silver_event(self, record: dict[str, Any]) -> None:
+        # Enforce idempotency on (source, event_id)
+        for existing in self.silver_events:
+            if existing["source"] == record["source"] and existing["event_id"] == record["event_id"]:
+                return
+        self.silver_events.append(record)
+
+    def upsert_latest_status(self, record: dict[str, Any]) -> None:
+        sensor_id = record["sensor_id"]
+        existing = self.latest_status.get(sensor_id)
+        if existing is None or _parse_dt(record["last_event_time"]) >= _parse_dt(existing["last_event_time"]):
+            self.latest_status[sensor_id] = record
+
+    def get_sensor_status(self, sensor_id: str) -> dict[str, Any] | None:
+        return self.latest_status.get(sensor_id)
+
+    def query_power_events(
+        self,
+        *,
+        school_id: str | None = None,
+        from_dt: datetime | None = None,
+        to_dt: datetime | None = None,
+        simulated: bool | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        rows = list(self.silver_events)
+        if school_id:
+            rows = [r for r in rows if r["school_id"] == school_id]
+        if from_dt:
+            rows = [r for r in rows if _parse_dt(r["event_time"]) >= from_dt]
+        if to_dt:
+            rows = [r for r in rows if _parse_dt(r["event_time"]) <= to_dt]
+        if simulated is not None:
+            rows = [r for r in rows if bool(r["is_simulated"]) == simulated]
+
+        rows.sort(key=lambda r: (_parse_dt(r["event_time"]), r["event_id"]), reverse=True)
+
+        if cursor:
+            c_time, c_id = decode_cursor(cursor)
+            rows = [
+                r
+                for r in rows
+                if (_parse_dt(r["event_time"]), r["event_id"]) < (c_time, c_id)
+            ]
+
+        page = rows[:limit]
+        next_cursor = None
+        if len(rows) > limit and page:
+            last = page[-1]
+            next_cursor = encode_cursor(_parse_dt(last["event_time"]), last["event_id"])
+        return page, next_cursor
+
+    def upsert_gold_rollups(self, rows: list[dict[str, Any]]) -> int:
+        for r in rows:
+            key = (
+                r["school_id"],
+                r["building_id"],
+                r["brick_equipment_uri"],
+                r["sensor_id"],
+                _iso_utc(_parse_dt(r["time_bucket"])),
+                r["granularity"],
+                bool(r["is_simulated"]),
+            )
+            self.gold_rollups[key] = r
+        return len(rows)
+
+    def query_gold_rollups(
+        self,
+        *,
+        school_id: str | None = None,
+        building_id: str | None = None,
+        granularity: str = "HOURLY",
+        include_simulated: bool = False,
+    ) -> list[dict[str, Any]]:
+        rows = list(self.gold_rollups.values())
+        if not rows and self.silver_events:
+            # Dynamically compute Gold rollups from current Silver events for seamless live queries
+            from etl.silver_to_gold import compute_gold_rollups_from_records
+
+            computed = compute_gold_rollups_from_records(self.silver_events)
+            rows = computed
+
+        filtered = []
+        for r in rows:
+            if school_id and r["school_id"] != school_id:
+                continue
+            if building_id and r["building_id"] != building_id and r["building_name"] != building_id:
+                continue
+            if r["granularity"] != granularity:
+                continue
+            if not include_simulated and bool(r["is_simulated"]):
+                continue
+            filtered.append(r)
+
+        filtered.sort(key=lambda r: (_iso_utc(_parse_dt(r["time_bucket"])), r["sensor_id"]), reverse=True)
+        return filtered
+
+    def traverse_kg(
+        self,
+        asset_uri: str,
+        *,
+        direction: str = "downstream",
+        relation_type: str = "FEEDS",
+        max_hops: int = 6,
+    ) -> list[dict[str, Any]]:
+        """BFS traversal over kg.edges matching PostgreSQL WITH RECURSIVE semantics."""
+        visited: set[str] = {asset_uri}
+        queue: deque[tuple[str, int, list[str]]] = deque([(asset_uri, 0, [asset_uri])])
+        results: list[dict[str, Any]] = []
+
+        while queue:
+            current, hop, path = queue.popleft()
+            if hop >= max_hops:
+                continue
+
+            for edge in self.kg_edges:
+                if edge["relation_type"] != relation_type:
+                    continue
+                if direction == "downstream" and edge["source_id"] == current:
+                    nxt = edge["target_id"]
+                elif direction == "upstream" and edge["target_id"] == current:
+                    nxt = edge["source_id"]
+                else:
+                    continue
+
+                if nxt in visited:
+                    continue
+                visited.add(nxt)
+                node = self.kg_nodes.get(
+                    nxt,
+                    {
+                        "node_id": nxt,
+                        "entity_category": "Asset",
+                        "entity_type": "unknown",
+                        "label": nxt,
+                        "properties": {},
+                    },
+                )
+                next_path = [*path, nxt]
+                results.append(
+                    {
+                        "node_id": node["node_id"],
+                        "entity_category": node["entity_category"],
+                        "entity_type": node["entity_type"],
+                        "label": node["label"],
+                        "hop": hop + 1,
+                        "path": next_path,
+                        "properties": node.get("properties", {}),
+                    }
+                )
+                queue.append((nxt, hop + 1, next_path))
+
+        return results
+
+
+class PostgresStore:
+    """PostgreSQL implementation targeting cde_datamart (ontology, kg, raw, silver, smart_building)."""
+
+    def __init__(self, database_url: str) -> None:
+        self.database_url = database_url
+
+    def _connect(self):
+        import psycopg
+        from psycopg.rows import dict_row
+
+        return psycopg.connect(self.database_url, row_factory=dict_row)
+
+    def get_mapping(self, school_id: str, sensor_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT *
+                FROM ontology.brick_entity_mapping
+                WHERE sensor_id = %s AND school_id = %s AND is_active = TRUE
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """,
+                (sensor_id, school_id),
+            )
+            return cur.fetchone()
+
+    def list_sensors(self, school_id: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            sql = """
+                SELECT m.*, s.power_status AS latest_power_status,
+                       s.alert_type AS latest_alert_type,
+                       s.voltage_v AS latest_voltage_v,
+                       s.last_event_time,
+                       s.is_simulated AS latest_is_simulated
+                FROM ontology.brick_entity_mapping m
+                LEFT JOIN silver.sensor_latest_status s ON s.sensor_id = m.sensor_id
+                WHERE m.is_active = TRUE
+            """
+            params: list[Any] = []
+            if school_id:
+                sql += " AND m.school_id = %s"
+                params.append(school_id)
+            sql += " ORDER BY m.school_id, m.sensor_id"
+            cur.execute(sql, params)
+            return list(cur.fetchall())
+
+    def has_raw_event(self, source: str, event_id: str) -> bool:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM raw.power_events WHERE source = %s AND event_id = %s LIMIT 1",
+                (source, event_id),
+            )
+            return cur.fetchone() is not None
+
+    def insert_raw_event(self, record: dict[str, Any]) -> bool:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO raw.power_events (
+                    source, event_id, webhook_id, specversion, event_type, subject,
+                    event_time, s3_object_key, raw_payload, is_simulated,
+                    is_quarantined, quarantine_reason
+                ) VALUES (
+                    %(source)s, %(event_id)s, %(webhook_id)s, %(specversion)s, %(event_type)s, %(subject)s,
+                    %(event_time)s, %(s3_object_key)s, %(raw_payload)s::jsonb, %(is_simulated)s,
+                    %(is_quarantined)s, %(quarantine_reason)s
+                )
+                ON CONFLICT (source, event_id) DO NOTHING
+                RETURNING raw_id
+                """,
+                {**record, "raw_payload": json.dumps(record["raw_payload"])},
+            )
+            inserted = cur.fetchone() is not None
+            conn.commit()
+            return inserted
+
+    def insert_silver_event(self, record: dict[str, Any]) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO silver.fact_power_events (
+                    source, event_id, school_id, sensor_id, event_time, event_type,
+                    power_status, alert_type, severity, voltage_v, is_simulated,
+                    building_id, building_name, level, room_id, room_name, panel_name,
+                    brick_site_uri, brick_building_uri, brick_floor_uri, brick_room_uri,
+                    brick_equipment_uri, brick_equipment_class,
+                    alarm_point_uri, status_point_uri, voltage_point_uri, ontology_version
+                ) VALUES (
+                    %(source)s, %(event_id)s, %(school_id)s, %(sensor_id)s, %(event_time)s, %(event_type)s,
+                    %(power_status)s, %(alert_type)s, %(severity)s, %(voltage_v)s, %(is_simulated)s,
+                    %(building_id)s, %(building_name)s, %(level)s, %(room_id)s, %(room_name)s, %(panel_name)s,
+                    %(brick_site_uri)s, %(brick_building_uri)s, %(brick_floor_uri)s, %(brick_room_uri)s,
+                    %(brick_equipment_uri)s, %(brick_equipment_class)s,
+                    %(alarm_point_uri)s, %(status_point_uri)s, %(voltage_point_uri)s, %(ontology_version)s
+                )
+                ON CONFLICT (source, event_id) DO NOTHING
+                """,
+                record,
+            )
+            conn.commit()
+
+    def upsert_latest_status(self, record: dict[str, Any]) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO silver.sensor_latest_status (
+                    sensor_id, school_id, last_event_id, last_source,
+                    power_status, alert_type, severity, voltage_v, is_simulated,
+                    last_event_time, last_heartbeat_at,
+                    building_id, building_name, level, room_id, room_name, panel_name,
+                    brick_site_uri, brick_building_uri, brick_floor_uri, brick_room_uri,
+                    brick_equipment_uri, brick_equipment_class,
+                    alarm_point_uri, status_point_uri, voltage_point_uri, ontology_version
+                ) VALUES (
+                    %(sensor_id)s, %(school_id)s, %(last_event_id)s, %(last_source)s,
+                    %(power_status)s, %(alert_type)s, %(severity)s, %(voltage_v)s, %(is_simulated)s,
+                    %(last_event_time)s, NOW(),
+                    %(building_id)s, %(building_name)s, %(level)s, %(room_id)s, %(room_name)s, %(panel_name)s,
+                    %(brick_site_uri)s, %(brick_building_uri)s, %(brick_floor_uri)s, %(brick_room_uri)s,
+                    %(brick_equipment_uri)s, %(brick_equipment_class)s,
+                    %(alarm_point_uri)s, %(status_point_uri)s, %(voltage_point_uri)s, %(ontology_version)s
+                )
+                ON CONFLICT (sensor_id) DO UPDATE SET
+                    last_event_id = EXCLUDED.last_event_id,
+                    last_source = EXCLUDED.last_source,
+                    power_status = EXCLUDED.power_status,
+                    alert_type = EXCLUDED.alert_type,
+                    severity = EXCLUDED.severity,
+                    voltage_v = EXCLUDED.voltage_v,
+                    is_simulated = EXCLUDED.is_simulated,
+                    last_event_time = EXCLUDED.last_event_time,
+                    last_heartbeat_at = NOW(),
+                    updated_at = NOW()
+                WHERE EXCLUDED.last_event_time >= silver.sensor_latest_status.last_event_time
+                """,
+                record,
+            )
+            conn.commit()
+
+    def get_sensor_status(self, sensor_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT * FROM silver.sensor_latest_status WHERE sensor_id = %s",
+                (sensor_id,),
+            )
+            return cur.fetchone()
+
+    def query_power_events(
+        self,
+        *,
+        school_id: str | None = None,
+        from_dt: datetime | None = None,
+        to_dt: datetime | None = None,
+        simulated: bool | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        clauses: list[str] = ["1=1"]
+        params: list[Any] = []
+        if school_id:
+            clauses.append("school_id = %s")
+            params.append(school_id)
+        if from_dt:
+            clauses.append("event_time >= %s")
+            params.append(from_dt)
+        if to_dt:
+            clauses.append("event_time <= %s")
+            params.append(to_dt)
+        if simulated is not None:
+            clauses.append("is_simulated = %s")
+            params.append(simulated)
+        if cursor:
+            c_time, c_id = decode_cursor(cursor)
+            clauses.append("(event_time, event_id) < (%s, %s)")
+            params.extend([c_time, c_id])
+
+        sql = f"""
+            SELECT *
+            FROM silver.fact_power_events
+            WHERE {' AND '.join(clauses)}
+            ORDER BY event_time DESC, event_id DESC
+            LIMIT %s
+        """
+        params.append(limit + 1)
+
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            rows = list(cur.fetchall())
+
+        next_cursor = None
+        if len(rows) > limit:
+            rows = rows[:limit]
+            last = rows[-1]
+            next_cursor = encode_cursor(_parse_dt(last["event_time"]), last["event_id"])
+        return rows, next_cursor
+
+    def query_gold_rollups(
+        self,
+        *,
+        school_id: str | None = None,
+        building_id: str | None = None,
+        granularity: str = "HOURLY",
+        include_simulated: bool = False,
+    ) -> list[dict[str, Any]]:
+        clauses = ["granularity = %s"]
+        params: list[Any] = [granularity]
+        if school_id:
+            clauses.append("school_id = %s")
+            params.append(school_id)
+        if building_id:
+            clauses.append("(building_id = %s OR building_name = %s)")
+            params.extend([building_id, building_id])
+        if not include_simulated:
+            clauses.append("is_simulated = FALSE")
+
+        sql = f"""
+            SELECT *
+            FROM smart_building.gold_building_telemetry_rollups
+            WHERE {' AND '.join(clauses)}
+            ORDER BY time_bucket DESC, sensor_id ASC
+        """
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            return list(cur.fetchall())
+
+    def traverse_kg(
+        self,
+        asset_uri: str,
+        *,
+        direction: str = "downstream",
+        relation_type: str = "FEEDS",
+        max_hops: int = 6,
+    ) -> list[dict[str, Any]]:
+        if direction == "downstream":
+            base_join = "e.source_id = %s"
+            step_col = "e.target_id"
+            rec_join = "e.source_id = t.node_id"
+        else:
+            base_join = "e.target_id = %s"
+            step_col = "e.source_id"
+            rec_join = "e.target_id = t.node_id"
+
+        sql = f"""
+            WITH RECURSIVE traversal AS (
+                SELECT
+                    {step_col} AS node_id,
+                    1 AS hop,
+                    ARRAY[%s::text, {step_col}] AS path
+                FROM kg.edges e
+                WHERE {base_join}
+                  AND e.relation_type = %s
+                UNION ALL
+                SELECT
+                    {step_col} AS node_id,
+                    t.hop + 1 AS hop,
+                    t.path || {step_col}
+                FROM kg.edges e
+                JOIN traversal t ON {rec_join}
+                WHERE e.relation_type = %s
+                  AND t.hop < %s
+                  AND NOT ({step_col} = ANY(t.path))
+            )
+            SELECT DISTINCT ON (t.node_id)
+                n.node_id,
+                n.entity_category,
+                n.entity_type,
+                n.label,
+                t.hop,
+                t.path,
+                n.properties
+            FROM traversal t
+            JOIN kg.nodes n ON n.node_id = t.node_id
+            ORDER BY t.node_id, t.hop ASC
+        """
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, (asset_uri, asset_uri, relation_type, relation_type, max_hops))
+            return list(cur.fetchall())

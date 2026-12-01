@@ -1,0 +1,96 @@
+@prefix brick: <https://brickschema.org/schema/Brick#> .
+@prefix ref:   <https://brickschema.org/schema/Brick/ref#> .
+@prefix cde:   <https://cde.somesolutions.xyz/schema/building#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl:   <http://www.w3.org/2002/07/owl#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+
+# =============================================================================
+# CDE Building Vertical — Brick Ontology Model (Sample School: SCH042)
+# Ontology Version: 1.4.0
+# Single Source of Truth for:
+#   - ontology.brick_entity_mapping (PostgreSQL)
+#   - kg.nodes & kg.edges (PostgreSQL Knowledge Graph)
+#   - s3://lake-curated/building/dim_brick_entities.parquet (MinIO)
+# =============================================================================
+
+<urn:brick:ontology:cde:SCH042> a owl:Ontology ;
+    rdfs:label "CDE School SCH042 Electrical Power Monitoring Brick Model" ;
+    owl:versionInfo "1.4.0" .
+
+# -----------------------------------------------------------------------------
+# 1. Spatial Hierarchy (Site -> Building -> Floor -> Room via brick:hasPart)
+# -----------------------------------------------------------------------------
+
+<urn:brick:site:SCH042> a brick:Site ;
+    rdfs:label "SCH042" ;
+    cde:schoolId "SCH042" ;
+    brick:hasPart <urn:brick:site:SCH042:building:Block_A> .
+
+<urn:brick:site:SCH042:building:Block_A> a brick:Building ;
+    rdfs:label "Block A" ;
+    cde:buildingId "Block_A" ;
+    brick:hasPart <urn:brick:site:SCH042:floor:Level_2> .
+
+<urn:brick:site:SCH042:floor:Level_2> a brick:Floor ;
+    rdfs:label "Level 2" ;
+    cde:level "2" ;
+    brick:hasPart <urn:brick:site:SCH042:room:Electrical_Room_2-01> .
+
+<urn:brick:site:SCH042:room:Electrical_Room_2-01> a brick:Room ;
+    rdfs:label "Electrical Room 2-01" ;
+    cde:roomId "Electrical_Room_2-01" .
+
+# -----------------------------------------------------------------------------
+# 2. Electrical Equipment & Power Distribution Topology
+#    (Equipment -> Room via brick:hasLocation; Upstream -> Downstream via brick:feeds)
+# -----------------------------------------------------------------------------
+
+<urn:brick:site:SCH042:equip:MSB-A> a brick:Electrical_Equipment ;
+    rdfs:label "MSB-A" ;
+    brick:hasLocation <urn:brick:site:SCH042:room:Electrical_Room_2-01> ;
+    brick:feeds <urn:brick:site:SCH042:equip:DB-2A> .
+
+<urn:brick:site:SCH042:equip:DB-2A> a brick:Breaker_Panel ;
+    rdfs:label "DB-2A" ;
+    brick:hasLocation <urn:brick:site:SCH042:room:Electrical_Room_2-01> ;
+    brick:feeds <urn:brick:site:SCH042:equip:UPS-2A> .
+
+<urn:brick:site:SCH042:equip:UPS-2A> a brick:Electrical_Equipment ;
+    rdfs:label "UPS-2A" ;
+    brick:hasLocation <urn:brick:site:SCH042:room:Electrical_Room_2-01> .
+
+# -----------------------------------------------------------------------------
+# 3. Disjoint Monitoring Points on DB-2A (linked via brick:isPointOf)
+#    External Vendor Sensor ID: SENSOR-DB1-017 mapped via ref:TimeseriesReference
+# -----------------------------------------------------------------------------
+
+<urn:brick:site:SCH042:point:SENSOR-DB1-017_Power_Alarm> a brick:Power_Alarm ;
+    rdfs:label "DB-2A Power Alarm" ;
+    brick:isPointOf <urn:brick:site:SCH042:equip:DB-2A> ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "SENSOR-DB1-017" ;
+        cde:fieldName "alert_type"
+    ] .
+
+<urn:brick:site:SCH042:point:SENSOR-DB1-017_Status> a brick:Status ;
+    rdfs:label "DB-2A Power Status" ;
+    brick:isPointOf <urn:brick:site:SCH042:equip:DB-2A> ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "SENSOR-DB1-017" ;
+        cde:fieldName "power_status"
+    ] .
+
+<urn:brick:site:SCH042:point:SENSOR-DB1-017_Voltage> a brick:Voltage_Sensor ;
+    rdfs:label "DB-2A Voltage Sensor" ;
+    brick:isPointOf <urn:brick:site:SCH042:equip:DB-2A> ;
+    cde:pointRole "voltage" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "SENSOR-DB1-017" ;
+        cde:fieldName "voltage_v"
+    ] .

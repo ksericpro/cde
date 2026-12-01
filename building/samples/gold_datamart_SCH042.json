@@ -1,0 +1,26 @@
+{
+  "school_id": "SCH042",
+  "building_name": "Block A",
+  "brick_building_uri": "urn:brick:site:SCH042:building:Block_A",
+  "time_bucket": "2026-11-30T06:00:00Z",
+  "granularity": "HOURLY",
+  "is_simulated": false,
+  "metrics_by_equipment": [
+    {
+      "level": "2",
+      "room_name": "Electrical Room 2-01",
+      "brick_room_uri": "urn:brick:site:SCH042:room:Electrical_Room_2-01",
+      "panel_name": "DB-2A",
+      "brick_equipment_uri": "urn:brick:site:SCH042:equip:DB-2A",
+      "brick_class": "brick:Breaker_Panel",
+      "sensor_id": "SENSOR-DB1-017",
+      "total_events": 2,
+      "power_loss_count": 1,
+      "power_restored_count": 1,
+      "avg_voltage_v": 115.2,
+      "min_voltage_v": 0.0,
+      "latest_power_status": "ON",
+      "downtime_seconds": 420
+    }
+  ]
+}

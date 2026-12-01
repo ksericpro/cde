@@ -17,7 +17,7 @@ All new deliverables should be encapsulated under a dedicated top-level module d
   - Replay protection window (`|now - webhook-timestamp| <= 300s`) and event-level idempotency via `(source, id)`.
 - **Semantic Layer (`ontology` & `kg`):** **Brick Schema** (pinned release `v1.4.x` / `v1.5.0`, namespace `https://brickschema.org/schema/Brick#` + external reference namespace `ref:` `https://brickschema.org/schema/Brick/ref#`). The `.ttl` graph is the **single source of truth**, validated with `brickschema` / `rdflib` and exported via SPARQL into PostgreSQL (`ontology.brick_entity_mapping` + `kg.nodes` / `kg.edges`) and Silver dimension Parquet for fast in-flight and batch resolution.
 - **Hot Path (Real-Time):** MQTT consumer (`aiomqtt` / `paho-mqtt`) and Redis Streams publisher (using a dedicated Redis DB/instance isolated from `kong-redis` WAF) for sub-second alerts to i-MOPS and live spatial updates to VIZZIO Digital Twin.
-- **Cold Path (Lakehouse & Datamart):** MinIO object storage (`s3://lake-raw/building/power/` Bronze `.json.gz`/`.jsonl` → `s3://lake-curated/building/power/` Silver `.parquet` → `s3://lake-publish/building_datamart/` Gold `.parquet`) transformed via DuckDB / Polars, with Gold rollups synced to PostgreSQL (`cde-datamart-db :5433`, schemas `ontology`, `kg`, `raw`, `silver`, `mart_building`) and served via FastAPI (auto-generating **OpenAPI 3.1**).
+- **Cold Path (Lakehouse & Datamart):** MinIO object storage (`s3://lake-raw/building/power/` Bronze `.json.gz`/`.jsonl` → `s3://lake-curated/building/power/` Silver `.parquet` → `s3://lake-publish/building_datamart/` Gold `.parquet`) transformed via DuckDB / Polars, with Gold rollups synced to PostgreSQL (`cde-datamart-db :5433`, schemas `ontology`, `kg`, `raw`, `silver`, `smart_building`) and served via FastAPI (auto-generating **OpenAPI 3.1**).
 
 # Deliverables & Implementation Tasks
 
@@ -39,14 +39,14 @@ All new deliverables should be encapsulated under a dedicated top-level module d
 
 ## 2. Ontology, Knowledge Graph & Medallion PostgreSQL DDL (`building/db/schema.sql`)
 
-Create PostgreSQL DDL aligned with `cde-datamart-db` schemas (`ontology`, `kg`, `raw`, `silver`, `mart_building`):
+Create PostgreSQL DDL aligned with `cde-datamart-db` schemas (`ontology`, `kg`, `raw`, `silver`, `smart_building`):
 
 1. **`ontology.brick_entity_mapping`:** Versioned semantic lookup table keyed by `(school_id, sensor_id, ontology_version)` storing Brick hierarchy URIs (`brick_site_uri`, `brick_building_uri`, `brick_floor_uri`, `brick_room_uri`, `brick_equipment_uri`, `brick_equipment_class`), distinct point URIs (`alarm_point_uri`, `status_point_uri`, `voltage_point_uri`), human-readable labels (`building_name`, `level`, `room_name`, `panel_name`), and `is_active`.
 2. **`kg.nodes` & `kg.edges`:** Lightweight PostgreSQL Knowledge Graph (`node_id`, `entity_category` [`Spatial`/`Asset`/`Telemetry`/`Incident`/`Task`], `entity_type`, `label`, `properties JSONB`; edges `source_id`, `relation_type` [`HAS_PART`, `LOCATED_IN`, `FEEDS`, `HAS_MEASUREMENT`, `AFFECTS_ASSET`, `ASSIGNED_TO`], `target_id`) indexed for fast `WITH RECURSIVE` multi-hop impact & root-cause traversals (zero extra containers).
 3. **`raw.power_events`:** Immutable Bronze event archive storing `source`, `event_id` (`UNIQUE (source, event_id)` for idempotency), `webhook_id`, `received_at`, `s3_object_key`, `raw_payload` (`JSONB`), `is_simulated` (`BOOLEAN`), `is_quarantined` (`BOOLEAN`), and `quarantine_reason` (for unmapped sensors / DLQ without dropping raw persistence).
 4. **`silver.fact_power_events`:** Curated, enriched historical event table indexed on `(school_id, event_time DESC, event_id)` for keyset/cursor pagination (`GET /v1/power-events`), storing `sensor_id`, `power_status`, `alert_type`, `severity`, `voltage_v`, `is_simulated`, and resolved Brick URIs.
 5. **`silver.sensor_latest_status`:** Upserted current-state table keyed by `sensor_id` for O(1) lookups (`GET /v1/sensors/{sensor_id}/status` and `GET /v1/sensors`), tracking latest `power_status`, `alert_type`, `voltage_v`, `last_event_time`, `last_heartbeat_at`, `is_simulated`, and resolved Brick context.
-6. **`mart_building.gold_building_telemetry_rollups`:** Dimensional datamart table indexed for sub-20ms queries, keyed by `(school_id, building_id, brick_equipment_uri, sensor_id, time_bucket, granularity, is_simulated)` with pivoted rollup columns (`level`, `room_name`, `brick_room_uri`, `panel_name`, `brick_class`, `total_events`, `power_loss_count`, `power_restored_count`, `avg_voltage_v`, `min_voltage_v`, `latest_power_status`, `downtime_seconds`).
+6. **`smart_building.gold_building_telemetry_rollups`:** Dimensional datamart table indexed for sub-20ms queries, keyed by `(school_id, building_id, brick_equipment_uri, sensor_id, time_bucket, granularity, is_simulated)` with pivoted rollup columns (`level`, `room_name`, `brick_room_uri`, `panel_name`, `brick_class`, `total_events`, `power_loss_count`, `power_restored_count`, `avg_voltage_v`, `min_voltage_v`, `latest_power_status`, `downtime_seconds`).
 
 ## 3. In-Flight Semantic Enrichment, Hot-Path Worker & FastAPI Service (`building/src/`)
 
@@ -62,13 +62,13 @@ Create PostgreSQL DDL aligned with `cde-datamart-db` schemas (`ontology`, `kg`, 
   - `GET /v1/sensors`: Lists sensors with their Brick location/equipment mappings and current status.
   - `GET /v1/sensors/{sensor_id}/status`: Returns latest power status enriched with `brick_context`.
   - `GET /v1/power-events`: Queries historical events (`school_id`, `from`, `to`, `simulated`, `limit`, `cursor`).
-  - `GET /v1/datamart/schools/{school_id}/summary`: Queries `mart_building.gold_building_telemetry_rollups` (with optional `building_id`, `granularity=HOURLY|DAILY`, `include_simulated=false`) to return aggregated building/room/panel metrics. *(Also expose `/v1/datamart/buildings/{building_id}/summary` alias if needed for building-scoped callers.)*
+  - `GET /v1/datamart/schools/{school_id}/summary`: Queries `smart_building.gold_building_telemetry_rollups` (with optional `building_id`, `granularity=HOURLY|DAILY`, `include_simulated=false`) to return aggregated building/room/panel metrics. *(Also expose `/v1/datamart/buildings/{building_id}/summary` alias if needed for building-scoped callers.)*
   - `GET /v1/kg/assets/{asset_uri}/impact` & `GET /v1/kg/assets/{asset_uri}/root-cause`: Recursive SQL graph traversals over `kg.nodes` / `kg.edges` for downstream blast radius and upstream root-cause tracing.
 
 ## 4. Cold Path Lakehouse Transformation (`building/etl/`)
 
 - **`etl/bronze_to_silver.py`:** Polars/DuckDB ETL script that reads Bronze `.json.gz` files from `s3://lake-raw/building/power/`, deduplicates on `(source, id)`, filters quarantined/malformed records into a quarantine partition, joins with the exported Brick dimensional Parquet (`s3://lake-curated/building/dim_brick_entities.parquet`), and writes partitioned Silver Parquet files (`s3://lake-curated/building/power/events/dt=YYYY-MM-DD/`).
-- **`etl/silver_to_gold.py`:** Polars/DuckDB ETL script that reads Silver Parquet telemetry from MinIO, computes `HOURLY` and `DAILY` rollups partitioned by `is_simulated`, building, floor, and equipment type (including accurate `downtime_seconds` calculation across `POWER_LOSS` → `POWER_RESTORED` pairs with boundary clamping when an outage spans across hour/day buckets), writes partitioned Gold Parquet files (`s3://lake-publish/building_datamart/`), and upserts the results into PostgreSQL `mart_building.gold_building_telemetry_rollups`.
+- **`etl/silver_to_gold.py`:** Polars/DuckDB ETL script that reads Silver Parquet telemetry from MinIO, computes `HOURLY` and `DAILY` rollups partitioned by `is_simulated`, building, floor, and equipment type (including accurate `downtime_seconds` calculation across `POWER_LOSS` → `POWER_RESTORED` pairs with boundary clamping when an outage spans across hour/day buckets), writes partitioned Gold Parquet files (`s3://lake-publish/building_datamart/`), and upserts the results into PostgreSQL `smart_building.gold_building_telemetry_rollups`.
 
 ## 5. Postman Collection & Environment (`building/postman/`)
 
