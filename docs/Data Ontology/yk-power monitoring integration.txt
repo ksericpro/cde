@@ -1,0 +1,84 @@
+Power monitoring integration API spec (draft v0.1)
+I propose a CloudEvents 1.0 JSON envelope for the sensor event feed, carried over MQTT, webhook or REST, and described with OpenAPI 3.1. Brick supplies the sensor and location identity. The sensor platform doesn't need to know Brick: your integration layer resolves sensor_id to a Brick point. I haven't seen the sensor platform's real interface, so treat the field names below as proposals.
+Standards used
+Concern	Standard	Why
+Event envelope	CloudEvents v1.0.2 with the JSON event format	It defines common event attributes across platforms, and the spec includes MQTT and webhook bindings [github].
+MQTT transport	CloudEvents MQTT binding (MQTT 3.1.1 or 5.0)	Structured mode with a JSON payload is mandatory for implementations. MQTT 3.1.1 always uses structured mode [github].
+REST and webhook contract	OpenAPI 3.1	It has a top-level webhooks field for provider-initiated requests. It also supports API key, mutual TLS, OAuth2 and OpenID Connect security schemes [spec.openapis].
+Webhook signing	Standard Webhooks	It uses webhook-id, webhook-timestamp and webhook-signature headers. The signature is HMAC-SHA256 over id, timestamp and body, which protects against replay [webhooks].
+Semantic model	Brick (namespace https://brickschema.org/schema/Brick#)	The namespace applies to v1.2.x onward [github].
+Timestamps	RFC 3339 UTC	CloudEvents time uses this format [docs.cloud.google].
+Event payload (maps to your "Sensor event feed" row)
+CloudEvents attributes:
+* specversion: "1.0".
+* id: unique per event, used for de-duplication.
+* source: the sensor platform, for example //iot-platform/schools/{school_id}.
+* type: sg.<org>.power.status.changed.v1 or sg.<org>.power.alert.raised.v1. The sg.<org> prefix is a placeholder for your own reverse-DNS namespace.
+* subject: the sensor_id.
+* time: the event time.
+* datacontenttype: "application/json".
+Example:
+{
+  "specversion": "1.0",
+  "id": "evt-0001",
+  "source": "//iot-platform/schools/SCH042",
+  "type": "sg.example.power.alert.raised.v1",
+  "subject": "SENSOR-DB1-017",
+  "time": "2026-11-30T06:30:00Z",
+  "datacontenttype": "application/json",
+  "data": {
+    "sensor_id": "SENSOR-DB1-017",
+    "power_status": "OFF",
+    "alert_type": "POWER_LOSS",
+    "severity": "HIGH",
+    "school_id": "SCH042",
+    "location": { "building": "Block A", "level": "2", "room": "Electrical Room 2-01", "panel": "DB-2A" },
+    "measurements": { "voltage_v": 0.0 },
+    "simulated": false
+  }
+}
+Data field rules:
+* Required: sensor_id, power_status (ON, OFF or UNKNOWN), alert_type, school_id and time.
+* alert_type enum: POWER_LOSS, POWER_RESTORED, OVERVOLTAGE, UNDERVOLTAGE, OVERLOAD and SENSOR_OFFLINE. This is a proposed list. Align it with what the vendor actually emits.
+* simulated: I added this flag so demo events can't be mistaken for real ones. It matters for your "if real sensors are used" row.
+Interfaces
+Option A: MQTT (preferred for streaming).
+* Topic: schools/{school_id}/power/{sensor_id}/events.
+* QoS 1, with TLS.
+* Per-client credentials and topic ACLs.
+Option B: Webhook.
+* POST /v1/power-events with a CloudEvents body.
+* Signed per Standard Webhooks.
+* Returns 2xx on acceptance.
+* De-duplicates on id.
+Option C: REST pull.
+* GET /v1/sensors/{sensor_id}/status, which returns the latest status.
+* GET /v1/power-events?school_id=&from=&to=&limit=&cursor=, for backfill and replay.
+* GET /v1/sensors, which lists sensors with their location mappings.
+Option D: File or batch. Use JSON Lines with the same CloudEvents shape. This is a fallback only.
+Security:
+* OAuth2 client credentials, or mutual TLS between systems.
+* Scoped read-only credentials, since this is monitoring only.
+* Audit logging.
+Reliability: at-least-once delivery, idempotent processing on id, and a heartbeat event so the system can detect a silent sensor.
+Brick mapping (the "Location mapping" row)
+Model each location and sensor in Brick, and key it to the platform's sensor_id.
+Source field	Brick representation
+School	brick:Building, or a site-level class. Keep school_id as an identifier.
+Room	brick:Room
+Electrical box	brick:Breaker_Panel, a subclass of brick:Electrical_Equipment [brickschema], linked with brick:hasLocation
+Power alert	A subclass of brick:Power_Alarm, which Brick defines as an alarm for off-normal electrical power conditions [brickschema]
+Power status	A brick:Status point. Brick separates Alarm, Status, Command, Setpoint, Sensor and Parameter as disjoint point types [github]. Pick the narrowest status class in your Brick version, or add an extension.
+sensor_id	An external reference on the point, as in the earlier example
+Correction to my earlier example: the Brick changelog lists Electrical_Meter and Electrical_Power_Sensor, not Electric_Energy_Meter and Electric_Power_Sensor. Check class names against the exact release you adopt. The 1.5.0 release is published as Brick.ttl.[github][brickschema]
+Example:
+bldg:SENSOR-DB1-017_Alarm a brick:Power_Alarm ;
+    brick:isPointOf bldg:DB-2A ;
+    ref:hasExternalReference [ a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "SENSOR-DB1-017" ] .
+bldg:DB-2A a brick:Breaker_Panel ;
+    brick:hasLocation bldg:Electrical_Room_2-01 .
+Open items
+* Platform interface: confirm which mechanism the IoT platform supports (API, MQTT, webhook or file) and its actual field names. Then I can finalise the OpenAPI document.
+* Electrical readiness: a spec can't cover this. The MoE, system integrator or vendor must confirm safe installation and compliance before any real sensors go in. Use simulated: true events until then.
+* Digital twin view: agree who owns the room-to-panel-to-sensor mapping table, and version it with the Brick model.
