@@ -71,4 +71,8 @@ Run from `c:\Projects\cde` in PowerShell:
 .\building\scripts\deploy_building.ps1 -EnableMqtt
 ```
 
-Then import `building/postman/CDE_Kong_Gateway.postman_environment.json` into Postman, select **CDE Building Vertical — Kong Gateway (:8088)**, and run all 11 requests through Kong into live PostgreSQL + MinIO + Redis!
+Then import `building/postman/CDE_Kong_Gateway.postman_environment.json` into Postman, select **CDE Building Vertical — Kong Gateway (:8088)**, and run all 14 requests through Kong into live PostgreSQL + MinIO + Redis!
+
+## Full End-to-End Verification Runbook
+
+See **[VERIFICATION_GUIDE.md](file:///c:/Projects/cde/building/VERIFICATION_GUIDE.md)** for the complete step-by-step verification checklist across Brick SHACL, Kong/Postman (14 requests), Optergy BACnet → Brick ETL, PostgreSQL (`ontology`, `kg`, `raw`, `silver`, `smart_building`), MinIO Parquet inspection, Redis Streams, Mosquitto MQTT, and Grafana (`:3000/d/cde-smart-building-datamart`).
