@@ -49,8 +49,8 @@ services:
       # Optional i-MOPS Hot-Path Forwarding (e.g. http://host.docker.internal:13000/api/incidents/monitor)
       IMOPS_WEBHOOK_URL: ${IMOPS_WEBHOOK_URL:-}
 
-      # Brick Ontology
-      ONTOLOGY_TTL_PATH: /app/ontology/building_schema.ttl
+      # Brick Ontology (directory loads all site .ttl models: SCH042 + Optergy BACnet)
+      ONTOLOGY_TTL_PATH: /app/ontology
       ONTOLOGY_VERSION: ${ONTOLOGY_VERSION:-1.4.0}
     volumes:
       - ./ontology:/app/ontology:ro

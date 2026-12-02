@@ -419,7 +419,7 @@ def test_sample_artifacts_and_postman_collection_integrity() -> None:
     env_local = json.loads((BASE_DIR / "postman" / "CDE_Local.postman_environment.json").read_text(encoding="utf-8"))
     env_kong = json.loads((BASE_DIR / "postman" / "CDE_Kong_Gateway.postman_environment.json").read_text(encoding="utf-8"))
     assert coll["info"]["schema"].endswith("/v2.1.0/collection.json")
-    assert len(coll["item"]) == 11
+    assert len(coll["item"]) == 14
     power_post_items = [
         i
         for i in coll["item"]
@@ -496,3 +496,147 @@ async def test_phase2_etl_endpoint_and_imops_hotpath_bridge(test_app) -> None:
         "brick_context": published[0][1]["brick_context"],
     }
     assert build_imops_incident_payload(sim_envelope) is None
+
+
+async def test_optergy_p864_brick_ontology_kg_and_smart_building_etl(tmp_path: Path) -> None:
+    optergy_ttl = BASE_DIR / "ontology" / "optergy_bacnet.ttl"
+    report = validate_brick_ttl(optergy_ttl)
+    assert report.valid, f"Optergy Brick validation failed: {report.shacl_report_text} / {report.brickschema_report_text}"
+
+    # Multi-ontology directory sync loads SCH042 (1) + OPTERGY-SDC (12) = 13 sensors
+    all_mappings = extract_brick_mappings(BASE_DIR / "ontology")
+    assert len(all_mappings) == 13
+    optergy_mappings = [m for m in all_mappings if m["school_id"] == "OPTERGY-SDC"]
+    assert len(optergy_mappings) == 12
+
+    ai101 = next(m for m in optergy_mappings if m["sensor_id"] == "AI-101")
+    assert ai101["primary_point_class"] == "brick:Air_Temperature_Sensor"
+    assert ai101["bacnet_object_id"] == "analog-input:101"
+    assert ai101["subsystem"] == "bacnet_environmental"
+
+    bi1 = next(m for m in optergy_mappings if m["sensor_id"] == "BI-1")
+    assert bi1["primary_point_class"] == "brick:Water_Alarm"
+    assert bi1["subsystem"] == "bacnet_safety_security"
+
+    # Spin up app seeded from the full ontology/ directory
+    cfg = Settings(
+        storage_backend="memory",
+        webhook_secret=TEST_SECRET,
+        redis_enabled=False,
+        minio_enabled=False,
+        mqtt_enabled=False,
+        local_lake_dir=str(tmp_path / ".lake"),
+        ontology_ttl_path=str(BASE_DIR / "ontology"),
+    )
+    store = MemoryStore(ttl_path=BASE_DIR / "ontology")
+    # Simulate untouched readings from silver.bacnet_sensor_history (same shape as Optergy fixture)
+    store.bacnet_readings = [
+        {
+            "site_name": "Malaysia International Trade and Exhibition Centre",
+            "sensor_id": "AI-101",
+            "sensor_name": "BW-INT-M (WIRELESS AIR TOUCH DISPLAY)",
+            "metric": "Temperature",
+            "value": 23.4,
+            "unit": "°C",
+            "display_text": "23.4 °C",
+            "severity": "normal",
+            "is_triggered": False,
+            "is_alarm": False,
+            "updated_at": "2026-12-02T06:10:00Z",
+        },
+        {
+            "site_name": "Malaysia International Trade and Exhibition Centre",
+            "sensor_id": "AI-101",
+            "sensor_name": "BW-INT-M (WIRELESS AIR TOUCH DISPLAY)",
+            "metric": "Temperature",
+            "value": 24.6,
+            "unit": "°C",
+            "display_text": "24.6 °C",
+            "severity": "normal",
+            "is_triggered": False,
+            "is_alarm": False,
+            "updated_at": "2026-12-02T06:20:00Z",
+        },
+        {
+            "site_name": "Malaysia International Trade and Exhibition Centre",
+            "sensor_id": "BI-1",
+            "sensor_name": "WD3 (WATER LEAK)",
+            "metric": "Water detected",
+            "value": 1,
+            "unit": "",
+            "display_text": "Water Detected",
+            "severity": "alarm",
+            "is_triggered": True,
+            "is_alarm": True,
+            "updated_at": "2026-12-02T06:25:00Z",
+        },
+    ]
+    app = create_app(settings=cfg, store=store)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Inventory filters by site & subsystem
+        s_all = await client.get("/v1/sensors?school_id=OPTERGY-SDC")
+        assert s_all.status_code == 200
+        assert s_all.json()["count"] == 12
+
+        s_env = await client.get("/v1/sensors?school_id=OPTERGY-SDC&subsystem=bacnet_environmental")
+        assert s_env.status_code == 200
+        assert s_env.json()["count"] == 5
+
+        # 2. KG impact traversal from Optergy P864 controller finds all 3 downstream sensor banks
+        kg_resp = await client.get("/v1/kg/assets/urn:brick:site:OPTERGY-SDC:equip:P864-864077/impact")
+        assert kg_resp.status_code == 200
+        assert kg_resp.json()["impacted_count"] == 3
+
+        # 3. Trigger BACnet -> Brick -> smart_building Gold ETL
+        etl_resp = await client.post("/v1/etl/run-bacnet")
+        assert etl_resp.status_code == 200
+        assert etl_resp.json()["gold_rollups_written"] == 4  # 2 sensors x (HOURLY + DAILY)
+
+        # 4. Query Brick-enriched Optergy BACnet Gold Datamart summary
+        summary = await client.get("/v1/datamart/bacnet/OPTERGY-SDC/summary?granularity=HOURLY")
+        assert summary.status_code == 200
+        body = summary.json()
+        assert body["site_code"] == "OPTERGY-SDC"
+        assert body["sensor_count"] == 2
+        by_id = {p["sensor_id"]: p for p in body["metrics_by_point"]}
+        assert by_id["AI-101"]["brick_point_class"] == "brick:Air_Temperature_Sensor"
+        assert by_id["AI-101"]["avg_value"] == 24.0
+        assert by_id["BI-1"]["brick_point_class"] == "brick:Water_Alarm"
+        assert by_id["BI-1"]["alarm_count"] == 1
+
+
+def test_grafana_smart_building_dashboard_json_integrity() -> None:
+    dash_path = (
+        BASE_DIR.parent
+        / "grafana"
+        / "provisioning"
+        / "dashboards"
+        / "definitions"
+        / "datamart"
+        / "cde-smart-building-datamart.json"
+    )
+    assert dash_path.exists()
+    dash = json.loads(dash_path.read_text(encoding="utf-8"))
+    assert dash["uid"] == "cde-smart-building-datamart"
+    data_panels = [p for p in dash["panels"] if p["type"] != "row"]
+    assert len(data_panels) == 14
+    sql_blobs = []
+    for p in data_panels:
+        assert p["datasource"]["uid"] == "CDESecurityDataMart"
+        for t in p["targets"]:
+            assert t["datasource"]["uid"] == "CDESecurityDataMart"
+            sql_blobs.append(t["rawSql"])
+    combined_sql = "\n".join(sql_blobs)
+    for required_table in (
+        "ontology.brick_entity_mapping",
+        "kg.nodes",
+        "kg.edges",
+        "raw.power_events",
+        "silver.sensor_latest_status",
+        "silver.fact_power_events",
+        "smart_building.gold_building_telemetry_rollups",
+        "smart_building.gold_bacnet_telemetry_rollups",
+    ):
+        assert required_table in combined_sql

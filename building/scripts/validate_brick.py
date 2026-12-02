@@ -32,9 +32,20 @@ DISJOINT_POINT_SUPERCLASSES = (
 
 # Concrete subclasses known to belong to each disjoint Brick Point family
 DISJOINT_POINT_FAMILIES: dict[str, set[str]] = {
-    "Alarm": {"Alarm", "Power_Alarm", "Electrical_Power_Alarm", "High_Temperature_Alarm"},
+    "Alarm": {"Alarm", "Power_Alarm", "Electrical_Power_Alarm", "High_Temperature_Alarm", "Water_Alarm", "Leak_Alarm", "Fire_Alarm"},
     "Status": {"Status", "On_Off_Status", "Run_Status", "Power_Status"},
-    "Sensor": {"Sensor", "Voltage_Sensor", "Electrical_Power_Sensor", "Temperature_Sensor"},
+    "Sensor": {
+        "Sensor",
+        "Voltage_Sensor",
+        "Electrical_Power_Sensor",
+        "Temperature_Sensor",
+        "Air_Temperature_Sensor",
+        "Relative_Humidity_Sensor",
+        "Humidity_Sensor",
+        "Air_Quality_Sensor",
+        "Motion_Sensor",
+        "Occupancy_Sensor",
+    },
     "Command": {"Command", "On_Off_Command", "Start_Stop_Command"},
     "Setpoint": {"Setpoint", "Temperature_Setpoint"},
     "Parameter": {"Parameter"},

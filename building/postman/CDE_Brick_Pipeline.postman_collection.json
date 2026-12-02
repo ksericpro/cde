@@ -461,6 +461,92 @@
           "path": ["v1", "etl", "run"]
         }
       }
+    },
+    {
+      "name": "12. List Optergy P864 Brick Sensors (GET /v1/sensors?school_id=OPTERGY-SDC)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Optergy P864 exposes all 12 Brick-mapped BACnet sensors', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.count).to.eql(12);",
+              "    const ids = body.sensors.map(s => s.sensor_id);",
+              "    pm.expect(ids).to.include('AI-101');",
+              "    pm.expect(ids).to.include('BI-1');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/sensors?school_id=OPTERGY-SDC",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "sensors"],
+          "query": [
+            { "key": "school_id", "value": "OPTERGY-SDC" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "13. Optergy KG Controller Blast Radius (GET /v1/kg/assets/P864-864077/impact)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('KG traversal from P864-864077 finds 3 downstream sensor banks', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.impacted_count).to.eql(3);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/kg/assets/urn:brick:site:OPTERGY-SDC:equip:P864-864077/impact",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "kg", "assets", "urn:brick:site:OPTERGY-SDC:equip:P864-864077", "impact"]
+        }
+      }
+    },
+    {
+      "name": "14. Trigger Optergy BACnet -> Brick Gold ETL (POST /v1/etl/run-bacnet)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Optergy BACnet Brick ETL completes cleanly', function () {",
+              "    pm.response.to.have.status(200);",
+              "    pm.expect(pm.response.json().status).to.eql('completed');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/etl/run-bacnet",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "etl", "run-bacnet"]
+        }
+      }
     }
   ]
 }

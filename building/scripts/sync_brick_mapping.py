@@ -45,6 +45,8 @@ SELECT
     ?point_uri
     ?point_class
     ?point_role
+    ?subsystem
+    ?bacnet_object_id
     ?sensor_id
 WHERE {
     ?site_uri a brick:Site ;
@@ -74,6 +76,8 @@ WHERE {
                ref:hasExternalReference ?ext_ref .
     FILTER(STRSTARTS(STR(?point_class), STR(brick:)))
     OPTIONAL { ?point_uri cde:pointRole ?point_role . }
+    OPTIONAL { ?point_uri cde:subsystem ?subsystem . }
+    OPTIONAL { ?point_uri cde:bacnetObjectId ?bacnet_object_id . }
 
     ?ext_ref a ref:TimeseriesReference ;
              ref:hasTimeseriesId ?sensor_id .
@@ -89,7 +93,35 @@ RELATION_MAP = {
 }
 
 SPATIAL_TYPES = {"Site", "Building", "Floor", "Room", "Zone"}
-POINT_TYPES = {"Power_Alarm", "Status", "Voltage_Sensor", "Alarm", "Sensor", "Setpoint", "Command", "Parameter"}
+POINT_TYPES = {
+    "Power_Alarm",
+    "Status",
+    "Voltage_Sensor",
+    "Alarm",
+    "Sensor",
+    "Setpoint",
+    "Command",
+    "Parameter",
+    "Temperature_Sensor",
+    "Air_Temperature_Sensor",
+    "Relative_Humidity_Sensor",
+    "Humidity_Sensor",
+    "Air_Quality_Sensor",
+    "Motion_Sensor",
+    "Occupancy_Sensor",
+    "Water_Alarm",
+    "Leak_Alarm",
+    "Fire_Alarm",
+}
+
+
+def discover_ontology_files(path: Path) -> list[Path]:
+    """Return a single .ttl file or all site .ttl files in an ontology directory (excluding SHACL shapes)."""
+    if path.is_file():
+        return [path]
+    return sorted(
+        p for p in path.glob("*.ttl") if not p.name.endswith("_shacl_shapes.ttl")
+    )
 
 
 def _compact_brick_class(uri: str) -> str:
@@ -106,9 +138,10 @@ def _get_ontology_version(graph: Graph, default: str = "1.4.0") -> str:
 
 
 def extract_brick_mappings(ttl_path: Path) -> list[dict[str, Any]]:
-    """Run SPARQL over the Brick TTL graph and aggregate disjoint points per (school_id, sensor_id)."""
+    """Run SPARQL over one or all Brick TTL files and aggregate points per (school_id, sensor_id)."""
     graph = Graph()
-    graph.parse(str(ttl_path), format="turtle")
+    for f in discover_ontology_files(ttl_path):
+        graph.parse(str(f), format="turtle")
     ontology_version = _get_ontology_version(graph)
 
     grouped: dict[tuple[str, str], dict[str, Any]] = {}
@@ -117,6 +150,10 @@ def extract_brick_mappings(ttl_path: Path) -> list[dict[str, Any]]:
         school_id = str(row.school_id)
         sensor_id = str(row.sensor_id)
         key = (school_id, sensor_id)
+        point_uri = str(row.point_uri)
+        point_class = _compact_brick_class(str(row.point_class))
+        subsystem = str(row.subsystem) if row.subsystem else "power"
+        bacnet_object_id = str(row.bacnet_object_id) if row.bacnet_object_id else None
 
         if key not in grouped:
             building_name = str(row.building_name)
@@ -128,6 +165,8 @@ def extract_brick_mappings(ttl_path: Path) -> list[dict[str, Any]]:
                 "school_id": school_id,
                 "sensor_id": sensor_id,
                 "ontology_version": ontology_version,
+                "subsystem": subsystem,
+                "bacnet_object_id": bacnet_object_id,
                 "building_id": building_id,
                 "building_name": building_name,
                 "level": str(row.level) if row.level else "1",
@@ -140,6 +179,8 @@ def extract_brick_mappings(ttl_path: Path) -> list[dict[str, Any]]:
                 "brick_room_uri": str(row.room_uri),
                 "brick_equipment_uri": str(row.equipment_uri),
                 "brick_equipment_class": _compact_brick_class(str(row.equipment_class)),
+                "primary_point_uri": point_uri,
+                "primary_point_class": point_class,
                 "alarm_point_uri": None,
                 "status_point_uri": None,
                 "voltage_point_uri": None,
@@ -147,8 +188,6 @@ def extract_brick_mappings(ttl_path: Path) -> list[dict[str, Any]]:
             }
 
         entry = grouped[key]
-        point_uri = str(row.point_uri)
-        point_class = _compact_brick_class(str(row.point_class))
         point_role = str(row.point_role).lower() if row.point_role else ""
 
         if point_role == "alarm" or "Alarm" in point_class:
@@ -162,9 +201,10 @@ def extract_brick_mappings(ttl_path: Path) -> list[dict[str, Any]]:
 
 
 def extract_kg_nodes_and_edges(ttl_path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Extract canonical CDE Knowledge Graph nodes (Spatial, Asset, Telemetry) and edges from Brick TTL."""
+    """Extract canonical CDE Knowledge Graph nodes (Spatial, Asset, Telemetry) and edges from Brick TTL(s)."""
     graph = Graph()
-    graph.parse(str(ttl_path), format="turtle")
+    for f in discover_ontology_files(ttl_path):
+        graph.parse(str(f), format="turtle")
 
     nodes: dict[str, dict[str, Any]] = {}
     edges: list[dict[str, Any]] = []
@@ -260,18 +300,24 @@ def sync_to_postgres(
                     """
                     INSERT INTO ontology.brick_entity_mapping (
                         school_id, sensor_id, ontology_version,
+                        subsystem, bacnet_object_id,
                         building_id, building_name, level, room_id, room_name, panel_name,
                         brick_site_uri, brick_building_uri, brick_floor_uri,
                         brick_room_uri, brick_equipment_uri, brick_equipment_class,
+                        primary_point_uri, primary_point_class,
                         alarm_point_uri, status_point_uri, voltage_point_uri, is_active
                     ) VALUES (
                         %(school_id)s, %(sensor_id)s, %(ontology_version)s,
+                        %(subsystem)s, %(bacnet_object_id)s,
                         %(building_id)s, %(building_name)s, %(level)s, %(room_id)s, %(room_name)s, %(panel_name)s,
                         %(brick_site_uri)s, %(brick_building_uri)s, %(brick_floor_uri)s,
                         %(brick_room_uri)s, %(brick_equipment_uri)s, %(brick_equipment_class)s,
+                        %(primary_point_uri)s, %(primary_point_class)s,
                         %(alarm_point_uri)s, %(status_point_uri)s, %(voltage_point_uri)s, %(is_active)s
                     )
                     ON CONFLICT (school_id, sensor_id, ontology_version) DO UPDATE SET
+                        subsystem = EXCLUDED.subsystem,
+                        bacnet_object_id = EXCLUDED.bacnet_object_id,
                         building_id = EXCLUDED.building_id,
                         building_name = EXCLUDED.building_name,
                         level = EXCLUDED.level,
@@ -284,6 +330,8 @@ def sync_to_postgres(
                         brick_room_uri = EXCLUDED.brick_room_uri,
                         brick_equipment_uri = EXCLUDED.brick_equipment_uri,
                         brick_equipment_class = EXCLUDED.brick_equipment_class,
+                        primary_point_uri = EXCLUDED.primary_point_uri,
+                        primary_point_class = EXCLUDED.primary_point_class,
                         alarm_point_uri = EXCLUDED.alarm_point_uri,
                         status_point_uri = EXCLUDED.status_point_uri,
                         voltage_point_uri = EXCLUDED.voltage_point_uri,
@@ -338,8 +386,8 @@ def main() -> int:
     base_dir = Path(__file__).resolve().parents[1]
     parser.add_argument(
         "--ttl",
-        default=str(base_dir / "ontology" / "building_schema.ttl"),
-        help="Path to Brick .ttl ontology file.",
+        default=str(base_dir / "ontology"),
+        help="Path to a Brick .ttl ontology file or directory of .ttl files.",
     )
     parser.add_argument(
         "--parquet-out",

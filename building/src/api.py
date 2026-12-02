@@ -162,8 +162,9 @@ def create_app(
     )
     async def list_sensors(
         school_id: str | None = Query(default=None),
+        subsystem: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        sensors = store.list_sensors(school_id=school_id)
+        sensors = store.list_sensors(school_id=school_id, subsystem=subsystem)
         return {
             "count": len(sensors),
             "sensors": sensors,
@@ -427,6 +428,91 @@ def create_app(
             "dim_parquet_uri": dim_uri,
             "bronze_to_silver": b2s_stats,
             "gold_rollups_written": len(gold_rows),
+        }
+
+    @app.post(
+        "/v1/etl/run-bacnet",
+        tags=["Lakehouse ETL"],
+        summary="Enrich Optergy BACnet silver.bacnet_sensor_history with Brick ontology into smart_building Gold",
+    )
+    async def trigger_bacnet_brick_etl() -> dict[str, Any]:
+        from etl.bacnet_to_smart_building import (
+            compute_bacnet_gold_rollups,
+            sync_bacnet_silver_to_smart_building,
+        )
+
+        if isinstance(store, PostgresStore):
+            stats = sync_bacnet_silver_to_smart_building(
+                database_url=cfg.database_url,
+                lake=worker.bronze_writer.lake,
+                bucket_publish=cfg.minio_bucket_publish,
+            )
+            return {"status": "completed", "storage_backend": "postgres", **stats}
+
+        gold_rows = compute_bacnet_gold_rollups(store.bacnet_readings, list(store.mappings.values()))
+        written = store.upsert_bacnet_gold_rollups(gold_rows)
+        return {
+            "status": "completed",
+            "storage_backend": "memory",
+            "readings_read": len(store.bacnet_readings),
+            "gold_rollups_written": written,
+        }
+
+    @app.get(
+        "/v1/datamart/bacnet/{site_code}/summary",
+        tags=["Gold Datamart"],
+        summary="Query Brick-enriched Optergy BACnet Gold rollups from smart_building",
+    )
+    async def get_bacnet_datamart_summary(
+        site_code: str,
+        granularity: Granularity = Query(default=Granularity.HOURLY),
+    ) -> dict[str, Any]:
+        rows = store.query_bacnet_gold_rollups(
+            site_code=site_code,
+            granularity=granularity.value,
+        )
+        if not rows:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No Brick-enriched BACnet Gold rollups found for site '{site_code}'.",
+            )
+        latest_bucket = _format_utc(rows[0]["time_bucket"])
+        bucket_rows = [r for r in rows if _format_utc(r["time_bucket"]) == latest_bucket]
+        first = bucket_rows[0]
+
+        return {
+            "site_code": str(first["site_code"]),
+            "site_name": str(first["site_name"]),
+            "building_name": str(first["building_name"]),
+            "brick_building_uri": str(first["brick_building_uri"]),
+            "time_bucket": latest_bucket,
+            "granularity": granularity.value,
+            "sensor_count": len(bucket_rows),
+            "metrics_by_point": [
+                {
+                    "sensor_id": str(r["sensor_id"]),
+                    "sensor_name": r.get("sensor_name"),
+                    "bacnet_object_id": r.get("bacnet_object_id"),
+                    "subsystem": str(r["subsystem"]),
+                    "equipment_name": str(r["equipment_name"]),
+                    "brick_equipment_uri": str(r["brick_equipment_uri"]),
+                    "brick_equipment_class": str(r["brick_equipment_class"]),
+                    "brick_point_uri": str(r["brick_point_uri"]),
+                    "brick_point_class": str(r["brick_point_class"]),
+                    "metric": r.get("metric"),
+                    "unit": r.get("unit"),
+                    "reading_count": int(r["reading_count"]),
+                    "avg_value": r.get("avg_value"),
+                    "min_value": r.get("min_value"),
+                    "max_value": r.get("max_value"),
+                    "latest_value": r.get("latest_value"),
+                    "latest_display_text": r.get("latest_display_text"),
+                    "latest_severity": str(r["latest_severity"]),
+                    "alarm_count": int(r["alarm_count"]),
+                    "triggered_count": int(r["triggered_count"]),
+                }
+                for r in bucket_rows
+            ],
         }
 
     return app

@@ -85,6 +85,8 @@ class MemoryStore:
         self.silver_events: list[dict[str, Any]] = []
         self.latest_status: dict[str, dict[str, Any]] = {}
         self.gold_rollups: dict[tuple[Any, ...], dict[str, Any]] = {}
+        self.bacnet_readings: list[dict[str, Any]] = []
+        self.bacnet_gold_rollups: dict[tuple[Any, ...], dict[str, Any]] = {}
 
         if ttl_path and ttl_path.exists():
             self.seed_from_ttl(ttl_path)
@@ -102,10 +104,12 @@ class MemoryStore:
     def get_mapping(self, school_id: str, sensor_id: str) -> dict[str, Any] | None:
         return self.mappings.get((school_id, sensor_id)) or self.mappings_by_sensor.get(sensor_id)
 
-    def list_sensors(self, school_id: str | None = None) -> list[dict[str, Any]]:
+    def list_sensors(self, school_id: str | None = None, subsystem: str | None = None) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         for m in self.mappings.values():
             if school_id and m["school_id"] != school_id:
+                continue
+            if subsystem and m.get("subsystem", "power") != subsystem:
                 continue
             latest = self.latest_status.get(m["sensor_id"])
             results.append(
@@ -235,6 +239,38 @@ class MemoryStore:
         filtered.sort(key=lambda r: (_iso_utc(_parse_dt(r["time_bucket"])), r["sensor_id"]), reverse=True)
         return filtered
 
+    def upsert_bacnet_gold_rollups(self, rows: list[dict[str, Any]]) -> int:
+        for r in rows:
+            key = (
+                r["site_code"],
+                r["brick_point_uri"],
+                r["sensor_id"],
+                _iso_utc(_parse_dt(r["time_bucket"])),
+                r["granularity"],
+            )
+            self.bacnet_gold_rollups[key] = r
+        return len(rows)
+
+    def query_bacnet_gold_rollups(
+        self,
+        *,
+        site_code: str | None = None,
+        granularity: str = "HOURLY",
+    ) -> list[dict[str, Any]]:
+        rows = list(self.bacnet_gold_rollups.values())
+        if not rows and self.bacnet_readings:
+            from etl.bacnet_to_smart_building import compute_bacnet_gold_rollups
+
+            rows = compute_bacnet_gold_rollups(self.bacnet_readings, list(self.mappings.values()))
+
+        filtered = [
+            r
+            for r in rows
+            if r["granularity"] == granularity and (not site_code or r["site_code"] == site_code)
+        ]
+        filtered.sort(key=lambda r: (_iso_utc(_parse_dt(r["time_bucket"])), r["sensor_id"]), reverse=True)
+        return filtered
+
     def traverse_kg(
         self,
         asset_uri: str,
@@ -319,7 +355,7 @@ class PostgresStore:
             )
             return cur.fetchone()
 
-    def list_sensors(self, school_id: str | None = None) -> list[dict[str, Any]]:
+    def list_sensors(self, school_id: str | None = None, subsystem: str | None = None) -> list[dict[str, Any]]:
         with self._connect() as conn, conn.cursor() as cur:
             sql = """
                 SELECT m.*, s.power_status AS latest_power_status,
@@ -335,6 +371,9 @@ class PostgresStore:
             if school_id:
                 sql += " AND m.school_id = %s"
                 params.append(school_id)
+            if subsystem:
+                sql += " AND m.subsystem = %s"
+                params.append(subsystem)
             sql += " ORDER BY m.school_id, m.sensor_id"
             cur.execute(sql, params)
             return list(cur.fetchall())
@@ -511,6 +550,28 @@ class PostgresStore:
         sql = f"""
             SELECT *
             FROM smart_building.gold_building_telemetry_rollups
+            WHERE {' AND '.join(clauses)}
+            ORDER BY time_bucket DESC, sensor_id ASC
+        """
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            return list(cur.fetchall())
+
+    def query_bacnet_gold_rollups(
+        self,
+        *,
+        site_code: str | None = None,
+        granularity: str = "HOURLY",
+    ) -> list[dict[str, Any]]:
+        clauses = ["granularity = %s"]
+        params: list[Any] = [granularity]
+        if site_code:
+            clauses.append("site_code = %s")
+            params.append(site_code)
+
+        sql = f"""
+            SELECT *
+            FROM smart_building.gold_bacnet_telemetry_rollups
             WHERE {' AND '.join(clauses)}
             ORDER BY time_bucket DESC, sensor_id ASC
         """

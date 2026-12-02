@@ -52,8 +52,8 @@ class Settings(BaseSettings):
     mqtt_password: str | None = None
     mqtt_topic: str = "schools/+/power/+/events"
 
-    # Ontology & Startup Sync
-    ontology_ttl_path: str = str(BASE_DIR / "ontology" / "building_schema.ttl")
+    # Ontology & Startup Sync (directory loads all site .ttl files, e.g. SCH042 + Optergy BACnet)
+    ontology_ttl_path: str = str(BASE_DIR / "ontology")
     ontology_version: str = "1.4.0"
     sync_on_startup: bool = False
     auto_refresh_gold: bool = True

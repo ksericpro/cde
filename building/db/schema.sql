@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS ontology.brick_entity_mapping (
     brick_room_uri        TEXT         NOT NULL,
     brick_equipment_uri   TEXT         NOT NULL,
     brick_equipment_class VARCHAR(128) NOT NULL,
+    subsystem             VARCHAR(64)  NOT NULL DEFAULT 'power',
+    bacnet_object_id      VARCHAR(64),
+    primary_point_uri     TEXT,
+    primary_point_class   VARCHAR(128),
     alarm_point_uri       TEXT,
     status_point_uri      TEXT,
     voltage_point_uri     TEXT,
@@ -46,6 +50,12 @@ CREATE TABLE IF NOT EXISTS ontology.brick_entity_mapping (
     updated_at            TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     CONSTRAINT uq_brick_entity_mapping UNIQUE (school_id, sensor_id, ontology_version)
 );
+
+-- Safe idempotent upgrade for existing Phase 2 installations
+ALTER TABLE ontology.brick_entity_mapping ADD COLUMN IF NOT EXISTS subsystem VARCHAR(64) NOT NULL DEFAULT 'power';
+ALTER TABLE ontology.brick_entity_mapping ADD COLUMN IF NOT EXISTS bacnet_object_id VARCHAR(64);
+ALTER TABLE ontology.brick_entity_mapping ADD COLUMN IF NOT EXISTS primary_point_uri TEXT;
+ALTER TABLE ontology.brick_entity_mapping ADD COLUMN IF NOT EXISTS primary_point_class VARCHAR(128);
 
 CREATE INDEX IF NOT EXISTS idx_ontology_mapping_active_lookup
     ON ontology.brick_entity_mapping (sensor_id, school_id)
@@ -255,3 +265,56 @@ CREATE INDEX IF NOT EXISTS idx_gold_building_rollups_summary
 
 CREATE INDEX IF NOT EXISTS idx_gold_building_rollups_equipment
     ON smart_building.gold_building_telemetry_rollups (brick_equipment_uri, time_bucket DESC);
+
+-- =============================================================================
+-- 6. SMART_BUILDING BACNET ROLLUPS (GOLD) — Brick-Enriched Optergy P864 Telemetry
+--    Reads untouched silver.bacnet_sensor_history + ontology.brick_entity_mapping
+--    without changing Optergy's inbound /api/v1/bacnet/telemetry API!
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS smart_building.gold_bacnet_telemetry_rollups (
+    site_code            VARCHAR(64)  NOT NULL,
+    site_name            VARCHAR(160) NOT NULL,
+    building_id          VARCHAR(128) NOT NULL,
+    building_name        VARCHAR(160) NOT NULL,
+    brick_building_uri   TEXT         NOT NULL,
+    level                VARCHAR(32)  NOT NULL,
+    room_name            VARCHAR(160) NOT NULL,
+    brick_room_uri       TEXT         NOT NULL,
+    equipment_name       VARCHAR(160) NOT NULL,
+    brick_equipment_uri  TEXT         NOT NULL,
+    brick_equipment_class VARCHAR(128) NOT NULL,
+    brick_point_uri      TEXT         NOT NULL,
+    brick_point_class    VARCHAR(128) NOT NULL,
+    subsystem            VARCHAR(64)  NOT NULL,
+    bacnet_object_id     VARCHAR(64),
+    sensor_id            VARCHAR(64)  NOT NULL,
+    sensor_name          VARCHAR(160),
+    metric               VARCHAR(100),
+    unit                 VARCHAR(32),
+    time_bucket          TIMESTAMPTZ  NOT NULL,
+    granularity          VARCHAR(16)  NOT NULL CHECK (granularity IN ('HOURLY', 'DAILY')),
+    reading_count        INTEGER      NOT NULL DEFAULT 0,
+    avg_value            DOUBLE PRECISION,
+    min_value            DOUBLE PRECISION,
+    max_value            DOUBLE PRECISION,
+    latest_value         DOUBLE PRECISION,
+    latest_display_text  VARCHAR(120),
+    latest_severity      VARCHAR(32)  NOT NULL DEFAULT 'normal',
+    alarm_count          INTEGER      NOT NULL DEFAULT 0,
+    triggered_count      INTEGER      NOT NULL DEFAULT 0,
+    computed_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (
+        site_code,
+        brick_point_uri,
+        sensor_id,
+        time_bucket,
+        granularity
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_gold_bacnet_rollups_summary
+    ON smart_building.gold_bacnet_telemetry_rollups (site_code, granularity, time_bucket DESC);
+
+CREATE INDEX IF NOT EXISTS idx_gold_bacnet_rollups_point_class
+    ON smart_building.gold_bacnet_telemetry_rollups (brick_point_class, time_bucket DESC);

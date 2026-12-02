@@ -1,0 +1,624 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "external link",
+      "includeVars": false,
+      "keepTime": false,
+      "tags": [],
+      "targetBlank": true,
+      "title": "Building Vertical OpenAPI Docs (:8095/docs)",
+      "tooltip": "Explore Power, Optergy BACnet & Knowledge Graph REST APIs",
+      "type": "link",
+      "url": "http://localhost:8095/docs"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": false,
+      "keepTime": false,
+      "tags": [],
+      "targetBlank": false,
+      "title": "CDE Security Data Mart",
+      "tooltip": "Switch to Security Vertical Dashboard",
+      "type": "link",
+      "url": "/d/cde-security-datamart"
+    },
+    {
+      "asDropdown": false,
+      "icon": "cloud",
+      "includeVars": false,
+      "keepTime": false,
+      "tags": [],
+      "targetBlank": true,
+      "title": "MinIO Medallion Lakehouse (:9001)",
+      "tooltip": "Browse Bronze, Silver & Gold Parquet files in MinIO",
+      "type": "link",
+      "url": "http://localhost:9001"
+    }
+  ],
+  "panels": [
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "blue", "value": null }]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "id": 1,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(*)::int AS \"Brick Sensors\" FROM ontology.brick_entity_mapping WHERE is_active = TRUE;",
+          "refId": "A"
+        }
+      ],
+      "title": "Brick-Mapped Sensors",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "purple", "value": null }]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 0 },
+      "id": 2,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(*)::int AS \"KG Nodes\" FROM kg.nodes;",
+          "refId": "A"
+        }
+      ],
+      "title": "Knowledge Graph Nodes",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 },
+              { "color": "red", "value": 3 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
+      "id": 3,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(SUM(power_loss_count), 0)::int AS \"Power Losses\" FROM smart_building.gold_building_telemetry_rollups WHERE granularity = 'HOURLY' AND is_simulated = FALSE;",
+          "refId": "A"
+        }
+      ],
+      "title": "Power Loss Events (Live)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 60 },
+              { "color": "red", "value": 300 }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 0 },
+      "id": 4,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(SUM(downtime_seconds), 0)::int AS \"Downtime\" FROM smart_building.gold_building_telemetry_rollups WHERE granularity = 'HOURLY' AND is_simulated = FALSE;",
+          "refId": "A"
+        }
+      ],
+      "title": "Total Power Downtime",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 0 },
+      "id": 5,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(SUM(alarm_count), 0)::int AS \"BACnet Alarms\" FROM smart_building.gold_bacnet_telemetry_rollups WHERE granularity = 'HOURLY';",
+          "refId": "A"
+        }
+      ],
+      "title": "Optergy BACnet Alarms",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
+      "id": 6,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(*)::int AS \"Quarantined\" FROM raw.power_events WHERE is_quarantined = TRUE;",
+          "refId": "A"
+        }
+      ],
+      "title": "Quarantined Sensors (DLQ)",
+      "type": "stat"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 4 },
+      "id": 100,
+      "panels": [],
+      "title": "Power Monitoring Vertical (Brick Breaker_Panel — smart_building)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false },
+          "mappings": [
+            {
+              "options": {
+                "OFF": { "color": "red", "index": 1, "text": "OFF" },
+                "ON": { "color": "green", "index": 0, "text": "ON" },
+                "UNKNOWN": { "color": "orange", "index": 2, "text": "UNKNOWN" }
+              },
+              "type": "value"
+            }
+          ]
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Status" },
+            "properties": [
+              { "id": "custom.cellOptions", "value": { "mode": "basic", "type": "color-background" } }
+            ]
+          }
+        ]
+      },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 5 },
+      "id": 7,
+      "options": {
+        "cellHeight": "sm",
+        "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT school_id AS \"Site\", building_name AS \"Building\", level AS \"Level\", room_name AS \"Room\", panel_name AS \"Panel\", sensor_id AS \"Sensor ID\", power_status AS \"Status\", alert_type AS \"Last Alert\", ROUND(voltage_v::numeric, 1) AS \"Voltage (V)\", is_simulated AS \"Sim\", brick_equipment_class AS \"Brick Class\", last_event_time AS \"Last Event (UTC)\" FROM silver.sensor_latest_status ORDER BY last_event_time DESC;",
+          "refId": "A"
+        }
+      ],
+      "title": "Live Electrical Panel Status & Brick Context",
+      "type": "table"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Downtime (s)" },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    { "color": "green", "value": null },
+                    { "color": "orange", "value": 60 },
+                    { "color": "red", "value": 300 }
+                  ]
+                }
+              },
+              { "id": "custom.cellOptions", "value": { "mode": "basic", "type": "color-background" } }
+            ]
+          }
+        ]
+      },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 5 },
+      "id": 8,
+      "options": {
+        "cellHeight": "sm",
+        "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT time_bucket AS \"Time Bucket (UTC)\", granularity AS \"Granularity\", school_id AS \"Site\", building_name AS \"Building\", panel_name AS \"Panel\", sensor_id AS \"Sensor\", total_events AS \"Events\", power_loss_count AS \"Losses\", power_restored_count AS \"Restored\", ROUND(avg_voltage_v::numeric, 1) AS \"Avg V\", ROUND(min_voltage_v::numeric, 1) AS \"Min V\", downtime_seconds AS \"Downtime (s)\", latest_power_status AS \"Latest\", is_simulated AS \"Sim\" FROM smart_building.gold_building_telemetry_rollups ORDER BY time_bucket DESC, granularity ASC, sensor_id ASC LIMIT 50;",
+          "refId": "A"
+        }
+      ],
+      "title": "Gold Power Datamart Rollups (smart_building.gold_building_telemetry_rollups)",
+      "type": "table"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "pointSize": 6,
+            "showPoints": "always"
+          },
+          "unit": "volt"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 12 },
+      "id": 9,
+      "options": {
+        "legend": { "calcs": ["min", "mean", "lastNotNull"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "single", "sort": "none" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT event_time AS \"time\", sensor_id || ' (' || COALESCE(panel_name, '') || ')' AS metric, voltage_v AS value FROM silver.fact_power_events WHERE is_simulated = FALSE AND voltage_v IS NOT NULL ORDER BY event_time ASC;",
+          "refId": "A"
+        }
+      ],
+      "title": "Panel Voltage Telemetry (Live Events)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 12 },
+      "id": 10,
+      "options": {
+        "cellHeight": "sm",
+        "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT event_time AS \"Event Time (UTC)\", school_id AS \"Site\", panel_name AS \"Panel\", sensor_id AS \"Sensor\", power_status AS \"Status\", alert_type AS \"Alert Type\", severity AS \"Severity\", ROUND(voltage_v::numeric, 1) AS \"Voltage (V)\", is_simulated AS \"Sim\", event_id AS \"Event ID\" FROM silver.fact_power_events ORDER BY event_time DESC LIMIT 30;",
+          "refId": "A"
+        }
+      ],
+      "title": "Curated Power Event History (silver.fact_power_events)",
+      "type": "table"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 19 },
+      "id": 101,
+      "panels": [],
+      "title": "Optergy P864 BACnet — MITEC (Brick-Enriched smart_building Gold)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Severity" },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "alarm": { "color": "red", "index": 0, "text": "ALARM" },
+                      "event": { "color": "orange", "index": 1, "text": "EVENT" },
+                      "fault": { "color": "dark-red", "index": 2, "text": "FAULT" },
+                      "normal": { "color": "green", "index": 3, "text": "NORMAL" }
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              { "id": "custom.cellOptions", "value": { "mode": "basic", "type": "color-background" } }
+            ]
+          }
+        ]
+      },
+      "gridPos": { "h": 8, "w": 15, "x": 0, "y": 20 },
+      "id": 11,
+      "options": {
+        "cellHeight": "sm",
+        "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT time_bucket AS \"Time Bucket (UTC)\", granularity AS \"Granularity\", sensor_id AS \"BACnet ID\", bacnet_object_id AS \"Object\", brick_point_class AS \"Brick Class\", equipment_name AS \"Equipment\", metric AS \"Metric\", latest_display_text AS \"Latest\", ROUND(avg_value::numeric, 2) AS \"Avg\", ROUND(min_value::numeric, 2) AS \"Min\", ROUND(max_value::numeric, 2) AS \"Max\", reading_count AS \"Readings\", alarm_count AS \"Alarms\", latest_severity AS \"Severity\" FROM smart_building.gold_bacnet_telemetry_rollups ORDER BY time_bucket DESC, granularity ASC, sensor_id ASC LIMIT 50;",
+          "refId": "A"
+        }
+      ],
+      "title": "Optergy P864 Brick-Enriched Gold Rollups (smart_building.gold_bacnet_telemetry_rollups)",
+      "type": "table"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "fillOpacity": 80, "lineWidth": 1 }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 9, "x": 15, "y": 20 },
+      "id": 12,
+      "options": {
+        "barRadius": 0.1,
+        "barWidth": 0.65,
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": false },
+        "orientation": "horizontal",
+        "showValue": "always",
+        "stacking": "none",
+        "tooltip": { "mode": "single", "sort": "none" },
+        "xTickLabelRotation": 0
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT REPLACE(COALESCE(primary_point_class, brick_equipment_class), 'brick:', '') AS \"Brick Class\", COUNT(*)::int AS \"Sensors\" FROM ontology.brick_entity_mapping WHERE is_active = TRUE GROUP BY 1 ORDER BY 2 DESC, 1 ASC;",
+          "refId": "A"
+        }
+      ],
+      "title": "Mapped Sensors by Brick Ontology Class",
+      "type": "barchart"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 28 },
+      "id": 102,
+      "panels": [],
+      "title": "Brick Ontology Registry & Knowledge Graph (ontology.* & kg.*)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 13, "x": 0, "y": 29 },
+      "id": 13,
+      "options": {
+        "cellHeight": "sm",
+        "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT school_id AS \"Site\", subsystem AS \"Subsystem\", sensor_id AS \"Sensor ID\", building_name AS \"Building\", room_name AS \"Room\", panel_name AS \"Equipment\", brick_equipment_class AS \"Equip Class\", COALESCE(primary_point_class, 'Multi-Point') AS \"Point Class\", COALESCE(bacnet_object_id, '-') AS \"BACnet Obj\", ontology_version AS \"Ver\" FROM ontology.brick_entity_mapping WHERE is_active = TRUE ORDER BY school_id, subsystem, sensor_id;",
+          "refId": "A"
+        }
+      ],
+      "title": "Brick Ontology Sensor Registry (ontology.brick_entity_mapping)",
+      "type": "table"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Relation" },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "FEEDS": { "color": "orange", "index": 0, "text": "FEEDS" },
+                      "HAS_MEASUREMENT": { "color": "blue", "index": 3, "text": "HAS_MEASUREMENT" },
+                      "HAS_PART": { "color": "purple", "index": 2, "text": "HAS_PART" },
+                      "LOCATED_IN": { "color": "green", "index": 1, "text": "LOCATED_IN" }
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              { "id": "custom.cellOptions", "value": { "mode": "basic", "type": "color-background" } }
+            ]
+          }
+        ]
+      },
+      "gridPos": { "h": 8, "w": 11, "x": 13, "y": 29 },
+      "id": 14,
+      "options": {
+        "cellHeight": "sm",
+        "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT src.entity_category AS \"Src Cat\", src.label AS \"Source Entity\", e.relation_type AS \"Relation\", dst.label AS \"Target Entity\", dst.entity_type AS \"Target Brick Class\" FROM kg.edges e JOIN kg.nodes src ON src.node_id = e.source_id JOIN kg.nodes dst ON dst.node_id = e.target_id ORDER BY CASE e.relation_type WHEN 'FEEDS' THEN 1 WHEN 'LOCATED_IN' THEN 2 WHEN 'HAS_PART' THEN 3 ELSE 4 END, src.label, dst.label;",
+          "refId": "A"
+        }
+      ],
+      "title": "Knowledge Graph Topology & Dependencies (kg.nodes & kg.edges)",
+      "type": "table"
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": ["cde", "smart-building", "brick-ontology", "knowledge-graph", "optergy", "bacnet", "datamart"],
+  "templating": { "list": [] },
+  "time": { "from": "now-30d", "to": "now" },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "CDE Smart Building Data Mart (Brick Ontology, Power & Optergy BACnet)",
+  "uid": "cde-smart-building-datamart",
+  "version": 1,
+  "weekStart": ""
+}

@@ -1,0 +1,219 @@
+@prefix brick: <https://brickschema.org/schema/Brick#> .
+@prefix ref:   <https://brickschema.org/schema/Brick/ref#> .
+@prefix cde:   <https://cde.somesolutions.xyz/schema/building#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl:   <http://www.w3.org/2002/07/owl#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+
+# =============================================================================
+# CDE Building Vertical — Brick Ontology Model for MITEC Optergy P864 BACnet
+# Site: Malaysia International Trade and Exhibition Centre (OPTERGY-SDC)
+# Gateway: zaarr-bacnet-gw-01 | Controller: P864-864077 (BACnet Device 864077)
+#
+# Inbound BACnet API (/api/v1/bacnet/telemetry & /devices) stays 100% unchanged;
+# CDE resolves raw short_object_id (AI-101..BI-7) to these Brick URIs internally.
+# =============================================================================
+
+<urn:brick:ontology:cde:OPTERGY-SDC> a owl:Ontology ;
+    rdfs:label "CDE MITEC Optergy P864 BACnet Brick Model (12 Sensors)" ;
+    owl:versionInfo "1.4.0" .
+
+# -----------------------------------------------------------------------------
+# 1. Spatial Hierarchy (Site -> Building -> Floor -> Room via brick:hasPart)
+# -----------------------------------------------------------------------------
+
+<urn:brick:site:OPTERGY-SDC> a brick:Site ;
+    rdfs:label "Malaysia International Trade and Exhibition Centre" ;
+    cde:schoolId "OPTERGY-SDC" ;
+    brick:hasPart <urn:brick:site:OPTERGY-SDC:building:Main_Hall> .
+
+<urn:brick:site:OPTERGY-SDC:building:Main_Hall> a brick:Building ;
+    rdfs:label "MITEC Main Hall" ;
+    cde:buildingId "Main_Hall" ;
+    brick:hasPart <urn:brick:site:OPTERGY-SDC:floor:Level_1> .
+
+<urn:brick:site:OPTERGY-SDC:floor:Level_1> a brick:Floor ;
+    rdfs:label "Level 1" ;
+    cde:level "1" ;
+    brick:hasPart <urn:brick:site:OPTERGY-SDC:room:Plant_Room_1-01> .
+
+<urn:brick:site:OPTERGY-SDC:room:Plant_Room_1-01> a brick:Room ;
+    rdfs:label "Plant & Sensor Room 1-01" ;
+    cde:roomId "Plant_Room_1-01" .
+
+# -----------------------------------------------------------------------------
+# 2. Controller & Sensor Sub-Equipment Topology
+# -----------------------------------------------------------------------------
+
+<urn:brick:site:OPTERGY-SDC:equip:P864-864077> a brick:Controller ;
+    rdfs:label "P864-864077" ;
+    cde:bacnetDeviceId "864077" ;
+    cde:gatewayId "zaarr-bacnet-gw-01" ;
+    brick:hasLocation <urn:brick:site:OPTERGY-SDC:room:Plant_Room_1-01> ;
+    brick:feeds <urn:brick:site:OPTERGY-SDC:equip:BW-INT-M>,
+                <urn:brick:site:OPTERGY-SDC:equip:BG-1000-M>,
+                <urn:brick:site:OPTERGY-SDC:equip:WD3-DryContacts> .
+
+<urn:brick:site:OPTERGY-SDC:equip:BW-INT-M> a brick:HVAC_Equipment ;
+    rdfs:label "BW-INT-M (Wireless Air Touch Display)" ;
+    brick:hasLocation <urn:brick:site:OPTERGY-SDC:room:Plant_Room_1-01> .
+
+<urn:brick:site:OPTERGY-SDC:equip:BG-1000-M> a brick:HVAC_Equipment ;
+    rdfs:label "BG-1000-M (Wireless Environmental Receiver)" ;
+    brick:hasLocation <urn:brick:site:OPTERGY-SDC:room:Plant_Room_1-01> .
+
+<urn:brick:site:OPTERGY-SDC:equip:WD3-DryContacts> a brick:Safety_Equipment ;
+    rdfs:label "WD3 & Dry Contact Alarm Bank (IN 1-7)" ;
+    brick:hasLocation <urn:brick:site:OPTERGY-SDC:room:Plant_Room_1-01> .
+
+# -----------------------------------------------------------------------------
+# 3. 5 Continuous Wireless Environmental BACnet Points (analog-input / value)
+# -----------------------------------------------------------------------------
+
+<urn:brick:site:OPTERGY-SDC:point:AI-101> a brick:Air_Temperature_Sensor ;
+    rdfs:label "BW-INT-M Temperature (AI-101)" ;
+    brick:isPointOf <urn:brick:site:OPTERGY-SDC:equip:BW-INT-M> ;
+    cde:subsystem "bacnet_environmental" ;
+    cde:pointRole "sensor" ;
+    cde:bacnetObjectId "analog-input:101" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "AI-101" ;
+        cde:fieldName "value"
+    ] .
+
+<urn:brick:site:OPTERGY-SDC:point:AI-102> a brick:Relative_Humidity_Sensor ;
+    rdfs:label "BW-INT-M Relative Humidity (AI-102)" ;
+    brick:isPointOf <urn:brick:site:OPTERGY-SDC:equip:BW-INT-M> ;
+    cde:subsystem "bacnet_environmental" ;
+    cde:pointRole "sensor" ;
+    cde:bacnetObjectId "analog-input:102" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "AI-102" ;
+        cde:fieldName "value"
+    ] .
+
+<urn:brick:site:OPTERGY-SDC:point:AV-27126> a brick:Air_Quality_Sensor ;
+    rdfs:label "BW-INT-M Air Quality Value (AV-27126)" ;
+    brick:isPointOf <urn:brick:site:OPTERGY-SDC:equip:BW-INT-M> ;
+    cde:subsystem "bacnet_environmental" ;
+    cde:pointRole "sensor" ;
+    cde:bacnetObjectId "analog-value:27126" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "AV-27126" ;
+        cde:fieldName "value"
+    ] .
+
+<urn:brick:site:OPTERGY-SDC:point:AI-201> a brick:Air_Temperature_Sensor ;
+    rdfs:label "BG-1000-M Zone 2 Temperature (AI-201)" ;
+    brick:isPointOf <urn:brick:site:OPTERGY-SDC:equip:BG-1000-M> ;
+    cde:subsystem "bacnet_environmental" ;
+    cde:pointRole "sensor" ;
+    cde:bacnetObjectId "analog-input:201" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "AI-201" ;
+        cde:fieldName "value"
+    ] .
+
+<urn:brick:site:OPTERGY-SDC:point:AI-202> a brick:Relative_Humidity_Sensor ;
+    rdfs:label "BG-1000-M Zone 2 Humidity (AI-202)" ;
+    brick:isPointOf <urn:brick:site:OPTERGY-SDC:equip:BG-1000-M> ;
+    cde:subsystem "bacnet_environmental" ;
+    cde:pointRole "sensor" ;
+    cde:bacnetObjectId "analog-input:202" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "AI-202" ;
+        cde:fieldName "value"
+    ] .
+
+# -----------------------------------------------------------------------------
+# 4. 7 Safety & Security Dry-Contact BACnet Points (binary-input:1..7)
+# -----------------------------------------------------------------------------
+
+<urn:brick:site:OPTERGY-SDC:point:BI-1> a brick:Water_Alarm ;
+    rdfs:label "WD3 Water Leak Alarm (BI-1)" ;
+    brick:isPointOf <urn:brick:site:OPTERGY-SDC:equip:WD3-DryContacts> ;
+    cde:subsystem "bacnet_safety_security" ;
+    cde:pointRole "alarm" ;
+    cde:bacnetObjectId "binary-input:1" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "BI-1" ;
+        cde:fieldName "value"
+    ] .
+
+<urn:brick:site:OPTERGY-SDC:point:BI-2> a brick:Motion_Sensor ;
+    rdfs:label "Dry Contact Motion Sensor (BI-2)" ;
+    brick:isPointOf <urn:brick:site:OPTERGY-SDC:equip:WD3-DryContacts> ;
+    cde:subsystem "bacnet_safety_security" ;
+    cde:pointRole "sensor" ;
+    cde:bacnetObjectId "binary-input:2" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "BI-2" ;
+        cde:fieldName "value"
+    ] .
+
+<urn:brick:site:OPTERGY-SDC:point:BI-3> a brick:Alarm ;
+    rdfs:label "Dry Contact Safety Input 3 (BI-3)" ;
+    brick:isPointOf <urn:brick:site:OPTERGY-SDC:equip:WD3-DryContacts> ;
+    cde:subsystem "bacnet_safety_security" ;
+    cde:pointRole "alarm" ;
+    cde:bacnetObjectId "binary-input:3" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "BI-3" ;
+        cde:fieldName "value"
+    ] .
+
+<urn:brick:site:OPTERGY-SDC:point:BI-4> a brick:Alarm ;
+    rdfs:label "Dry Contact Safety Input 4 (BI-4)" ;
+    brick:isPointOf <urn:brick:site:OPTERGY-SDC:equip:WD3-DryContacts> ;
+    cde:subsystem "bacnet_safety_security" ;
+    cde:pointRole "alarm" ;
+    cde:bacnetObjectId "binary-input:4" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "BI-4" ;
+        cde:fieldName "value"
+    ] .
+
+<urn:brick:site:OPTERGY-SDC:point:BI-5> a brick:Alarm ;
+    rdfs:label "Dry Contact Safety Input 5 (BI-5)" ;
+    brick:isPointOf <urn:brick:site:OPTERGY-SDC:equip:WD3-DryContacts> ;
+    cde:subsystem "bacnet_safety_security" ;
+    cde:pointRole "alarm" ;
+    cde:bacnetObjectId "binary-input:5" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "BI-5" ;
+        cde:fieldName "value"
+    ] .
+
+<urn:brick:site:OPTERGY-SDC:point:BI-6> a brick:Alarm ;
+    rdfs:label "Dry Contact Safety Input 6 (BI-6)" ;
+    brick:isPointOf <urn:brick:site:OPTERGY-SDC:equip:WD3-DryContacts> ;
+    cde:subsystem "bacnet_safety_security" ;
+    cde:pointRole "alarm" ;
+    cde:bacnetObjectId "binary-input:6" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "BI-6" ;
+        cde:fieldName "value"
+    ] .
+
+<urn:brick:site:OPTERGY-SDC:point:BI-7> a brick:Alarm ;
+    rdfs:label "Dry Contact Safety Input 7 (BI-7)" ;
+    brick:isPointOf <urn:brick:site:OPTERGY-SDC:equip:WD3-DryContacts> ;
+    cde:subsystem "bacnet_safety_security" ;
+    cde:pointRole "alarm" ;
+    cde:bacnetObjectId "binary-input:7" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "BI-7" ;
+        cde:fieldName "value"
+    ] .
