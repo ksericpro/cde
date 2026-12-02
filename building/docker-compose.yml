@@ -1,0 +1,68 @@
+services:
+  cde-building-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: cde-building-api:latest
+    container_name: cde-building-api
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT:-8095}:8095"
+    environment:
+      APP_HOST: "0.0.0.0"
+      APP_PORT: "8095"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+      # Standard Webhooks Signing Secret (whsec_<base64>)
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-whsec_Y2RlLWxvY2FsLWRldi13ZWJob29rLXNlY3JldC0yMDI2}
+      WEBHOOK_TOLERANCE_SECONDS: ${WEBHOOK_TOLERANCE_SECONDS:-300}
+
+      # Live CDE Datamart PostgreSQL (cde-datamart-db on cde-network)
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-postgres}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://cdeadmin:cdepassword123@cde-datamart-db:5432/cde_datamart}
+      SYNC_ON_STARTUP: ${SYNC_ON_STARTUP:-true}
+      AUTO_REFRESH_GOLD: ${AUTO_REFRESH_GOLD:-true}
+
+      # Live CDE MinIO Object Storage (cde-minio on cde-network)
+      MINIO_ENABLED: ${MINIO_ENABLED:-true}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-http://cde-minio:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-cdeadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-cdepassword123}
+      MINIO_BUCKET_RAW: ${MINIO_BUCKET_RAW:-lake-raw}
+      MINIO_BUCKET_CURATED: ${MINIO_BUCKET_CURATED:-lake-curated}
+      MINIO_BUCKET_PUBLISH: ${MINIO_BUCKET_PUBLISH:-lake-publish}
+
+      # Hot-Path Redis (isolated DB 2 on kong-redis; DB 0 reserved for Kong WAF)
+      REDIS_ENABLED: ${REDIS_ENABLED:-true}
+      REDIS_URL: ${REDIS_URL:-redis://kong-redis:6379/2}
+      REDIS_STREAM_LIVE: ${REDIS_STREAM_LIVE:-cde:building:power:enriched}
+      REDIS_STREAM_SIMULATED: ${REDIS_STREAM_SIMULATED:-cde:building:power:simulated}
+
+      # Live Mosquitto MQTT Subscriber (enable after running MQ/scripts/setup_building_power_acl)
+      MQTT_ENABLED: ${MQTT_ENABLED:-false}
+      MQTT_HOST: ${MQTT_HOST:-cde-mosquitto}
+      MQTT_PORT: ${MQTT_PORT:-1883}
+      MQTT_USERNAME: ${MQTT_USERNAME:-cde-building-sub}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-BuildingSub!2026}
+      MQTT_TOPIC: ${MQTT_TOPIC:-schools/+/power/+/events}
+
+      # Optional i-MOPS Hot-Path Forwarding (e.g. http://host.docker.internal:13000/api/incidents/monitor)
+      IMOPS_WEBHOOK_URL: ${IMOPS_WEBHOOK_URL:-}
+
+      # Brick Ontology
+      ONTOLOGY_TTL_PATH: /app/ontology/building_schema.ttl
+      ONTOLOGY_VERSION: ${ONTOLOGY_VERSION:-1.4.0}
+    volumes:
+      - ./ontology:/app/ontology:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      cde-network:
+        aliases:
+          - building-api
+          - cde-building-api
+
+networks:
+  cde-network:
+    name: cde-network
+    external: true

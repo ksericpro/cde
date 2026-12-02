@@ -351,6 +351,11 @@ def main() -> int:
         action="store_true",
         help="Upsert into PostgreSQL using DATABASE_URL env var.",
     )
+    parser.add_argument(
+        "--minio",
+        action="store_true",
+        help="Upload dim_brick_entities.parquet directly to MinIO s3://lake-curated/building/.",
+    )
     args = parser.parse_args()
 
     ttl_path = Path(args.ttl)
@@ -360,6 +365,20 @@ def main() -> int:
 
     print(f"Extracted {len(mappings)} sensor mapping(s), {len(nodes)} KG node(s), {len(edges)} KG edge(s).")
     print(f"Exported Brick dimension Parquet: {parquet_path}")
+
+    if args.minio or os.environ.get("MINIO_ENABLED", "").lower() == "true":
+        sys.path.insert(0, str(base_dir))
+        from etl.lake_io import LakeIO
+
+        lake = LakeIO(
+            minio_enabled=True,
+            endpoint=os.environ.get("MINIO_ENDPOINT", "http://localhost:9000"),
+            access_key=os.environ.get("MINIO_ACCESS_KEY", "cdeadmin"),
+            secret_key=os.environ.get("MINIO_SECRET_KEY", "cdepassword123"),
+        )
+        bucket = os.environ.get("MINIO_BUCKET_CURATED", "lake-curated")
+        uri = lake.write_parquet(pl.DataFrame(mappings), bucket, "building/dim_brick_entities.parquet")
+        print(f"Uploaded Brick dimension Parquet to MinIO: {uri}")
 
     if args.postgres:
         db_url = os.environ.get("DATABASE_URL")

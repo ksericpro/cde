@@ -52,9 +52,14 @@ class Settings(BaseSettings):
     mqtt_password: str | None = None
     mqtt_topic: str = "schools/+/power/+/events"
 
-    # Ontology
+    # Ontology & Startup Sync
     ontology_ttl_path: str = str(BASE_DIR / "ontology" / "building_schema.ttl")
     ontology_version: str = "1.4.0"
+    sync_on_startup: bool = False
+    auto_refresh_gold: bool = True
+
+    # Optional Hot-Path downstream i-MOPS forwarding
+    imops_webhook_url: str | None = None
 
 
 def get_settings() -> Settings:

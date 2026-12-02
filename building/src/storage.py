@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from etl.lake_io import LakeIO
 from scripts.sync_brick_mapping import extract_brick_mappings, extract_kg_nodes_and_edges
 from src.config import Settings
 
@@ -44,36 +45,32 @@ class BronzeLakeWriter:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self._s3 = None
-        if settings.minio_enabled:
-            import boto3
-
-            self._s3 = boto3.client(
-                "s3",
-                endpoint_url=settings.minio_endpoint,
-                aws_access_key_id=settings.minio_access_key,
-                aws_secret_access_key=settings.minio_secret_key,
-            )
+        self.lake = LakeIO(
+            minio_enabled=settings.minio_enabled,
+            endpoint=settings.minio_endpoint,
+            access_key=settings.minio_access_key,
+            secret_key=settings.minio_secret_key,
+            local_lake_dir=settings.local_lake_dir,
+        )
+        self.lake.ensure_buckets(
+            [
+                settings.minio_bucket_raw,
+                settings.minio_bucket_curated,
+                settings.minio_bucket_publish,
+            ]
+        )
 
     def write_raw_event(self, raw_payload: dict[str, Any], event_time: datetime, event_id: str) -> str:
         dt_part = event_time.astimezone(timezone.utc).strftime("%Y-%m-%d")
         safe_id = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in event_id)
         key = f"building/power/dt={dt_part}/{safe_id}.json.gz"
         compressed = gzip.compress(json.dumps(raw_payload, separators=(",", ":")).encode("utf-8"))
-
-        if self._s3 is not None:
-            self._s3.put_object(
-                Bucket=self.settings.minio_bucket_raw,
-                Key=key,
-                Body=compressed,
-                ContentType="application/gzip",
-            )
-            return f"s3://{self.settings.minio_bucket_raw}/{key}"
-
-        out_path = Path(self.settings.local_lake_dir) / self.settings.minio_bucket_raw / key
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_bytes(compressed)
-        return str(out_path)
+        return self.lake.put_bytes(
+            self.settings.minio_bucket_raw,
+            key,
+            compressed,
+            content_type="application/gzip",
+        )
 
 
 class MemoryStore:
@@ -195,6 +192,17 @@ class MemoryStore:
             )
             self.gold_rollups[key] = r
         return len(rows)
+
+    def refresh_gold_rollups_for_sensor(self, school_id: str, sensor_id: str) -> int:
+        from etl.silver_to_gold import compute_gold_rollups_from_records
+
+        matching = [
+            e for e in self.silver_events if e["school_id"] == school_id and e["sensor_id"] == sensor_id
+        ]
+        if not matching:
+            return 0
+        computed = compute_gold_rollups_from_records(matching)
+        return self.upsert_gold_rollups(computed)
 
     def query_gold_rollups(
         self,
@@ -509,6 +517,33 @@ class PostgresStore:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(sql, params)
             return list(cur.fetchall())
+
+    def refresh_gold_rollups_for_sensor(self, school_id: str, sensor_id: str) -> int:
+        """Recompute HOURLY/DAILY rollups from silver.fact_power_events and upsert smart_building Gold."""
+        from etl.silver_to_gold import compute_gold_rollups_from_records, upsert_gold_to_postgres
+
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT *
+                FROM silver.fact_power_events
+                WHERE school_id = %s AND sensor_id = %s
+                ORDER BY event_time ASC, event_id ASC
+                """,
+                (school_id, sensor_id),
+            )
+            events = list(cur.fetchall())
+        if not events:
+            return 0
+        computed = compute_gold_rollups_from_records(events)
+        return upsert_gold_to_postgres(self.database_url, computed)
+
+    def apply_schema(self, schema_sql_path: Path) -> None:
+        """Apply idempotent DDL (ontology, kg, raw, silver, smart_building) on startup."""
+        sql_text = schema_sql_path.read_text(encoding="utf-8")
+        with self._connect() as conn:
+            conn.execute(sql_text)
+            conn.commit()
 
     def traverse_kg(
         self,

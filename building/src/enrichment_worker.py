@@ -276,6 +276,13 @@ class EnrichmentWorker:
             }
         )
 
+        # 4b. Near-real-time Gold rollup refresh in smart_building.gold_building_telemetry_rollups
+        if self.settings.auto_refresh_gold:
+            try:
+                self.store.refresh_gold_rollups_for_sensor(data.school_id, data.sensor_id)
+            except Exception as exc:
+                logger.warning("Auto Gold rollup refresh failed for %s: %s", data.sensor_id, exc)
+
         # 5. Hot-path Redis Streams fan-out (isolated stream for simulated=True)
         enriched = EnrichedEventEnvelope(
             event=raw_payload,

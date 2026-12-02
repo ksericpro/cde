@@ -55,10 +55,20 @@ uv run --project building pytest
 uv run --project building uvicorn src.api:app --app-dir building --host 0.0.0.0 --port 8095 --reload
 ```
 
-## Applying PostgreSQL DDL (`cde-datamart-db :5433`)
+## Phase 2 — Live Docker, PostgreSQL, MinIO, Kong & Mosquitto Deployment
+
+Run from `c:\Projects\cde` in PowerShell:
 
 ```powershell
-psql "postgresql://cdeadmin:cdepassword123@localhost:5433/cde_datamart" -f building/db/schema.sql
-$env:DATABASE_URL="postgresql://cdeadmin:cdepassword123@localhost:5433/cde_datamart"
-uv run --project building python building/scripts/sync_brick_mapping.py --postgres
+# 1. Deploy cde-building-api (:8095) on cde-network wired to Postgres (:5433), MinIO (:9000) & Redis (:6380/2)
+.\building\scripts\deploy_building.ps1
+
+# 2. Provision Kong Gateway (:8088 -> cde-building-api:8095, X-API-Key: cde-building-power-key-2026)
+.\apigw\scripts\setup_building_power.ps1
+
+# 3. Provision Mosquitto Dynamic Security ACLs (schools/+/power/+/events) & enable live MQTT consumer
+.\MQ\scripts\setup_building_power_acl.ps1
+.\building\scripts\deploy_building.ps1 -EnableMqtt
 ```
+
+Then import `building/postman/CDE_Kong_Gateway.postman_environment.json` into Postman, select **CDE Building Vertical — Kong Gateway (:8088)**, and run all 11 requests through Kong into live PostgreSQL + MinIO + Redis!

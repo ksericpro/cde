@@ -5,6 +5,20 @@
     "description": "End-to-end API test suite for Standard Webhooks HMAC-SHA256 ingestion, CloudEvents 1.0 deduplication, Brick semantic context queries, PostgreSQL Knowledge Graph (kg) traversal, and smart_building Gold Datamart rollups.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "const apiKey = pm.environment.get('api_key');",
+          "if (apiKey) {",
+          "    pm.request.headers.upsert({ key: 'X-API-Key', value: apiKey });",
+          "}"
+        ]
+      }
+    }
+  ],
   "item": [
     {
       "name": "1. Ingest Power Loss Event (POST /v1/power-events)",
@@ -417,6 +431,34 @@
           "raw": "{{base_url}}/v1/kg/assets/{{equipment_uri}}/root-cause",
           "host": ["{{base_url}}"],
           "path": ["v1", "kg", "assets", "{{equipment_uri}}", "root-cause"]
+        }
+      }
+    },
+    {
+      "name": "11. Trigger Medallion Lakehouse ETL (POST /v1/etl/run)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Medallion Bronze->Silver->Gold ETL completes cleanly', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.status).to.eql('completed');",
+              "    pm.expect(body.gold_rollups_written).to.be.above(0);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/etl/run",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "etl", "run"]
         }
       }
     }

@@ -356,6 +356,32 @@ def run_silver_to_gold(
     return gold_rows
 
 
+def run_silver_to_gold_lake(
+    lake: Any,
+    *,
+    bucket_curated: str = "lake-curated",
+    bucket_publish: str = "lake-publish",
+    silver_prefix: str = "building/power/events/",
+    gold_prefix: str = "building_datamart",
+    database_url: str | None = None,
+) -> list[dict[str, Any]]:
+    """Run Silver -> Gold directly over MinIO S3 or local LakeIO, optionally upserting Postgres."""
+    silver_records = lake.read_parquet_prefix(bucket_curated, silver_prefix)
+    if not silver_records:
+        return []
+    gold_rows = compute_gold_rollups_from_records(silver_records)
+    df = pl.DataFrame(gold_rows)
+    for (gran, school_id), part_df in df.group_by(["granularity", "school_id"], maintain_order=True):
+        lake.write_parquet(
+            part_df,
+            bucket_publish,
+            f"{gold_prefix}/granularity={gran}/school_id={school_id}/rollups.parquet",
+        )
+    if database_url:
+        upsert_gold_to_postgres(database_url, gold_rows)
+    return gold_rows
+
+
 def main() -> int:
     base_dir = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description="Run Silver -> Gold DuckDB/Polars ETL for CDE Building Datamart.")

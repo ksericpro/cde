@@ -53,18 +53,45 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
+        if cfg.sync_on_startup:
+            import polars as pl
+            from scripts.sync_brick_mapping import (
+                extract_brick_mappings,
+                extract_kg_nodes_and_edges,
+                sync_to_postgres,
+            )
+
+            ttl_path = Path(cfg.ontology_ttl_path)
+            if isinstance(store, PostgresStore):
+                schema_sql = Path(__file__).resolve().parents[1] / "db" / "schema.sql"
+                if schema_sql.exists():
+                    store.apply_schema(schema_sql)
+            mappings = extract_brick_mappings(ttl_path)
+            nodes, edges = extract_kg_nodes_and_edges(ttl_path)
+            if isinstance(store, PostgresStore):
+                sync_to_postgres(cfg.database_url, mappings, nodes, edges)
+            worker.bronze_writer.lake.write_parquet(
+                pl.DataFrame(mappings),
+                cfg.minio_bucket_curated,
+                "building/dim_brick_entities.parquet",
+            )
+
         stop_event = asyncio.Event()
-        mqtt_task: asyncio.Task[None] | None = None
+        bg_tasks: list[asyncio.Task[None]] = []
         if cfg.mqtt_enabled:
-            mqtt_task = asyncio.create_task(worker.run_mqtt_consumer(stop_event))
+            bg_tasks.append(asyncio.create_task(worker.run_mqtt_consumer(stop_event)))
+        if cfg.redis_enabled and cfg.imops_webhook_url:
+            from src.hotpath_bridge import run_imops_stream_bridge
+
+            bg_tasks.append(asyncio.create_task(run_imops_stream_bridge(cfg, stop_event)))
         try:
             yield
         finally:
             stop_event.set()
-            if mqtt_task:
-                mqtt_task.cancel()
+            for task in bg_tasks:
+                task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
-                    await mqtt_task
+                    await task
 
     app = FastAPI(
         title="CDE Building Vertical — Power Monitoring, Brick Ontology & KG API",
@@ -358,6 +385,48 @@ def create_app(
             "relation_type": relation_type,
             "upstream_count": len(upstream),
             "upstream_assets": upstream,
+        }
+
+    @app.post(
+        "/v1/etl/run",
+        tags=["Lakehouse ETL"],
+        summary="Trigger on-demand Medallion ETL (Brick Dim -> Bronze -> Silver -> Gold)",
+    )
+    async def trigger_medallion_etl() -> dict[str, Any]:
+        import polars as pl
+        from etl.bronze_to_silver import run_bronze_to_silver_lake
+        from etl.silver_to_gold import run_silver_to_gold_lake
+        from scripts.sync_brick_mapping import extract_brick_mappings
+
+        lake = worker.bronze_writer.lake
+        mappings = extract_brick_mappings(Path(cfg.ontology_ttl_path))
+        dim_uri = lake.write_parquet(
+            pl.DataFrame(mappings),
+            cfg.minio_bucket_curated,
+            "building/dim_brick_entities.parquet",
+        )
+        b2s_stats = run_bronze_to_silver_lake(
+            lake,
+            bucket_raw=cfg.minio_bucket_raw,
+            bucket_curated=cfg.minio_bucket_curated,
+        )
+        db_url = cfg.database_url if isinstance(store, PostgresStore) else None
+        gold_rows = run_silver_to_gold_lake(
+            lake,
+            bucket_curated=cfg.minio_bucket_curated,
+            bucket_publish=cfg.minio_bucket_publish,
+            database_url=db_url,
+        )
+        if isinstance(store, MemoryStore) and gold_rows:
+            store.upsert_gold_rollups(gold_rows)
+
+        return {
+            "status": "completed",
+            "minio_enabled": cfg.minio_enabled,
+            "storage_backend": cfg.storage_backend,
+            "dim_parquet_uri": dim_uri,
+            "bronze_to_silver": b2s_stats,
+            "gold_rollups_written": len(gold_rows),
         }
 
     return app

@@ -128,6 +128,73 @@ def run_bronze_to_silver(
     }
 
 
+def run_bronze_to_silver_lake(
+    lake: Any,
+    *,
+    bucket_raw: str = "lake-raw",
+    bucket_curated: str = "lake-curated",
+    bronze_prefix: str = "building/power/",
+    dim_key: str = "building/dim_brick_entities.parquet",
+) -> dict[str, int]:
+    """Run Bronze -> Silver directly over MinIO S3 or local LakeIO."""
+    keys = lake.list_keys(bucket_raw, bronze_prefix)
+    raw_events: list[dict[str, Any]] = []
+    for k in keys:
+        if k.endswith(".json.gz"):
+            raw_text = gzip.decompress(lake.get_bytes(bucket_raw, k)).decode("utf-8").strip()
+        elif k.endswith(".jsonl") or k.endswith(".json"):
+            raw_text = lake.get_bytes(bucket_raw, k).decode("utf-8").strip()
+        else:
+            continue
+        for line in raw_text.splitlines():
+            line = line.strip()
+            if line:
+                raw_events.append(json.loads(line))
+
+    if not raw_events:
+        return {"raw_read": 0, "deduplicated": 0, "curated_written": 0, "quarantined_written": 0}
+
+    df_raw = pl.DataFrame([_flatten_cloudevent(ev) for ev in raw_events])
+    df_dedup = (
+        df_raw.unique(subset=["source", "event_id"], keep="first")
+        .with_columns(pl.col("event_time").str.to_datetime(time_zone="UTC", strict=False).alias("event_dt"))
+        .with_columns(pl.col("event_dt").dt.strftime("%Y-%m-%d").alias("dt"))
+    )
+
+    df_dim = lake.read_parquet(bucket_curated, dim_key)
+    if "is_active" in df_dim.columns:
+        df_dim = df_dim.filter(pl.col("is_active") == True)  # noqa: E712
+
+    df_joined = df_dedup.join(df_dim, on=["school_id", "sensor_id"], how="left")
+    df_curated = df_joined.filter(pl.col("brick_equipment_uri").is_not_null())
+    df_quarantined = df_joined.filter(pl.col("brick_equipment_uri").is_null()).with_columns(
+        pl.lit("Unmapped sensor_id in ontology.brick_entity_mapping").alias("quarantine_reason")
+    )
+
+    if df_curated.height > 0:
+        for (dt_val,), part_df in df_curated.group_by(["dt"], maintain_order=True):
+            lake.write_parquet(
+                part_df.drop("dt"),
+                bucket_curated,
+                f"building/power/events/dt={dt_val}/events.parquet",
+            )
+
+    if df_quarantined.height > 0:
+        for (dt_val,), part_df in df_quarantined.group_by(["dt"], maintain_order=True):
+            lake.write_parquet(
+                part_df.drop("dt"),
+                bucket_curated,
+                f"building/power/quarantine/dt={dt_val}/quarantine.parquet",
+            )
+
+    return {
+        "raw_read": len(raw_events),
+        "deduplicated": df_dedup.height,
+        "curated_written": df_curated.height,
+        "quarantined_written": df_quarantined.height,
+    }
+
+
 def main() -> int:
     base_dir = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description="Run Bronze -> Silver Polars ETL for CDE Building Power events.")

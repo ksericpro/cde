@@ -414,18 +414,85 @@ def test_sample_artifacts_and_postman_collection_integrity() -> None:
     assert int(csv_rows[0]["downtime_seconds"]) == 420
     assert float(csv_rows[0]["avg_voltage_v"]) == 115.2
 
-    # Validate Postman v2.1 collection & environment JSON
+    # Validate Postman v2.1 collection & both Local + Kong environments
     coll = json.loads((BASE_DIR / "postman" / "CDE_Brick_Pipeline.postman_collection.json").read_text(encoding="utf-8"))
-    env = json.loads((BASE_DIR / "postman" / "CDE_Local.postman_environment.json").read_text(encoding="utf-8"))
+    env_local = json.loads((BASE_DIR / "postman" / "CDE_Local.postman_environment.json").read_text(encoding="utf-8"))
+    env_kong = json.loads((BASE_DIR / "postman" / "CDE_Kong_Gateway.postman_environment.json").read_text(encoding="utf-8"))
     assert coll["info"]["schema"].endswith("/v2.1.0/collection.json")
-    assert len(coll["item"]) == 10
-    post_items = [i for i in coll["item"] if i["request"]["method"] == "POST"]
-    assert len(post_items) == 4
-    for item in post_items:
+    assert len(coll["item"]) == 11
+    power_post_items = [
+        i
+        for i in coll["item"]
+        if i["request"]["method"] == "POST" and "power-events" in i["request"]["url"]["raw"]
+    ]
+    assert len(power_post_items) == 4
+    for item in power_post_items:
         prereq = [e for e in item["event"] if e["listen"] == "prerequest"]
         assert len(prereq) == 1
         script_text = "\n".join(prereq[0]["script"]["exec"])
         assert "pm.variables.replaceIn" in script_text
         assert "HmacSHA256" in script_text
-    env_keys = {v["key"] for v in env["values"]}
-    assert {"base_url", "webhook_secret", "school_id", "building_id", "sensor_id"}.issubset(env_keys)
+    assert {"base_url", "api_key", "webhook_secret", "school_id", "building_id", "sensor_id"}.issubset(
+        {v["key"] for v in env_local["values"]}
+    )
+    kong_map = {v["key"]: v["value"] for v in env_kong["values"]}
+    assert kong_map["base_url"] == "http://localhost:8088"
+    assert kong_map["api_key"] == "cde-building-power-key-2026"
+
+
+async def test_phase2_etl_endpoint_and_imops_hotpath_bridge(test_app) -> None:
+    from src.hotpath_bridge import build_imops_incident_payload
+
+    transport = httpx.ASGITransport(app=test_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        ev1 = _make_power_event(
+            event_id="evt-p2-1",
+            event_time="2026-11-30T06:30:00Z",
+            power_status="OFF",
+            alert_type="POWER_LOSS",
+            voltage_v=0.0,
+        )
+        ev2 = _make_power_event(
+            event_id="evt-p2-2",
+            event_time="2026-11-30T06:37:00Z",
+            power_status="ON",
+            alert_type="POWER_RESTORED",
+            voltage_v=230.4,
+        )
+        assert (await _post_signed(client, ev1)).status_code == 200
+        assert (await _post_signed(client, ev2)).status_code == 200
+
+        # Auto-refreshed Gold rollups should already be populated in store
+        assert len(test_app.state.store.gold_rollups) >= 2
+
+        # On-demand Medallion Lakehouse ETL endpoint
+        etl_resp = await client.post("/v1/etl/run")
+        assert etl_resp.status_code == 200
+        etl_body = etl_resp.json()
+        assert etl_body["status"] == "completed"
+        assert etl_body["bronze_to_silver"]["curated_written"] == 2
+        assert etl_body["gold_rollups_written"] >= 2
+
+    # Verify i-MOPS bridge translation (live POWER_LOSS -> incident; simulated & POWER_RESTORED -> None)
+    published = test_app.state.worker.published_hot_path
+    loss_payload = build_imops_incident_payload(published[0][1])
+    assert loss_payload is not None
+    assert loss_payload["incident_type"] == "BUILDING_POWER_LOSS"
+    assert loss_payload["site_name"] == "SCH042"
+    assert loss_payload["device_name"] == "DB-2A"
+
+    restored_payload = build_imops_incident_payload(published[1][1])
+    assert restored_payload is None
+
+    sim_envelope = {
+        "event": _make_power_event(
+            event_id="evt-sim-bridge",
+            event_time="2026-11-30T06:45:00Z",
+            power_status="OFF",
+            alert_type="POWER_LOSS",
+            voltage_v=0.0,
+            simulated=True,
+        ),
+        "brick_context": published[0][1]["brick_context"],
+    }
+    assert build_imops_incident_payload(sim_envelope) is None
