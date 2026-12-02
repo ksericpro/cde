@@ -12,7 +12,7 @@ param(
     [string]$UpstreamUrl = "http://cde-building-api:8095"
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 $ServiceName = "cde-building-power-service"
 $ConsumerName = "cde-building-power-client"
 
@@ -24,8 +24,15 @@ Write-Host "    Consumer       : $ConsumerName"
 Write-Host "    X-API-Key      : $ApiKey"
 Write-Host "==================================================================" -ForegroundColor Cyan
 
-docker network create cde-network 2>$null | Out-Null
-docker network connect cde-network kong-gateway 2>$null | Out-Null
+$existingNet = docker network ls --filter "name=^cde-network$" --format "{{.Name}}"
+if (-not $existingNet) {
+    docker network create cde-network | Out-Null
+}
+$kongConnected = docker network inspect cde-network --format "{{range .Containers}}{{.Name}} {{end}}" 2>&1
+if ($kongConnected -notmatch "kong-gateway") {
+    docker network connect cde-network kong-gateway 2>&1 | Out-Null
+}
+$ErrorActionPreference = "Stop"
 
 # 1. Service
 Write-Host "`n[1/4] Configuring Kong Service ($ServiceName)..."

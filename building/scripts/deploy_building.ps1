@@ -12,7 +12,7 @@ param(
     [string]$PostgresUser = "cdeadmin"
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 $ProjectRoot = (Resolve-Path "$PSScriptRoot\..\..").Path
 
 Write-Host "==================================================================" -ForegroundColor Cyan
@@ -21,19 +21,29 @@ Write-Host "==================================================================" 
 
 # 1. Ensure shared cde-network exists and Datamart stack (Postgres + MinIO) is running
 Write-Host "`n[1/5] Ensuring cde-network and Datamart stack (cde-datamart-db, cde-minio) are up..."
-docker network create cde-network 2>$null | Out-Null
+$existingNet = docker network ls --filter "name=^cde-network$" --format "{{.Name}}"
+if (-not $existingNet) {
+    docker network create cde-network | Out-Null
+}
 docker compose -f "$ProjectRoot\datamart\docker-compose.yml" up -d datamart-db minio
+if ($LASTEXITCODE -ne 0) { throw "Failed to start datamart-db / minio." }
 
 Write-Host "Waiting for cde-datamart-db to become ready..."
+$dbReady = $false
 for ($i = 1; $i -le 20; $i++) {
-    docker exec cde-datamart-db pg_isready -U $PostgresUser -d $DatabaseName 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) { break }
+    docker exec cde-datamart-db pg_isready -U $PostgresUser -d $DatabaseName 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        $dbReady = $true
+        break
+    }
     Start-Sleep -Seconds 1
 }
+if (-not $dbReady) { throw "cde-datamart-db did not become ready in time." }
 
 # 2. Apply 5-schema Building Vertical DDL (ontology, kg, raw, silver, smart_building)
 Write-Host "`n[2/5] Applying PostgreSQL DDL (ontology, kg, raw, silver, smart_building)..."
-Get-Content "$ProjectRoot\building\db\schema.sql" -Raw | docker exec -i cde-datamart-db psql -U $PostgresUser -d $DatabaseName
+Get-Content "$ProjectRoot\building\db\schema.sql" -Raw | docker exec -i cde-datamart-db psql -v ON_ERROR_STOP=1 -U $PostgresUser -d $DatabaseName
+if ($LASTEXITCODE -ne 0) { throw "Failed to apply building/db/schema.sql." }
 
 # 3. Build & start cde-building-api container on cde-network
 Write-Host "`n[3/5] Building and starting cde-building-api (:8095)..."
@@ -41,6 +51,7 @@ if ($EnableMqtt) {
     $env:MQTT_ENABLED = "true"
 }
 docker compose -f "$ProjectRoot\building\docker-compose.yml" up -d --build
+if ($LASTEXITCODE -ne 0) { throw "Failed to build/start cde-building-api." }
 
 # 4. Wait for health endpoint
 Write-Host "`n[4/5] Waiting for http://localhost:8095/health..."
