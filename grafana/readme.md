@@ -35,10 +35,13 @@ grafana/
 │   └── prometheus.yml                                # Prometheus scrape targets configuration
 ├── provisioning/
 │   ├── datasources/
-│   │   └── datasources.yaml                          # Auto-provisioned Prometheus datasource
+│   │   └── datasources.yaml                          # Auto-provisioned Prometheus & PostgreSQL (cde_datamart) datasources
 │   └── dashboards/
-│       ├── dashboards.yaml                           # Dashboard provider configuration (CDE & iMOPS)
+│       ├── dashboards.yaml                           # Dashboard provider configuration (Data Mart, CDE & iMOPS)
 │       └── definitions/
+│           ├── datamart/
+│           │   ├── cde-security-datamart.json        # Security Vertical Gold Data Mart dashboard
+│           │   └── cde-smart-building-datamart.json  # Smart Building (Brick, Power, Optergy BACnet & KG) dashboard
 │           ├── cde/
 │           │   └── cde_overview.json                 # CDE Overview dashboard
 │           └── imops/
@@ -82,6 +85,8 @@ sudo ./scripts/configure_ufw_monitoring.sh
 
 ### Step 4: Open Dashboards
 * **Grafana**: **[http://localhost:3000](http://localhost:3000)** (Default: `admin` / `cdepassword123`)
+  * **CDE Security Data Mart**: **[http://localhost:3000/d/cde-security-datamart](http://localhost:3000/d/cde-security-datamart)**
+  * **CDE Smart Building Data Mart (Brick, Power, Optergy BACnet & KG)**: **[http://localhost:3000/d/cde-smart-building-datamart](http://localhost:3000/d/cde-smart-building-datamart)**
   * Folder **`CDE Infrastructure & Gateway`**: **CDE - Infrastructure, Kong Gateway & n8n Overview**
   * Folder **`iMOPS Observability`**: **iMOPS - External Infrastructure & API Observability**
 * **Prometheus Targets**: **[http://localhost:9090/targets](http://localhost:9090/targets)**

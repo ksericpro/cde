@@ -1,5 +1,7 @@
 # Objective
 
+> **Status: Implemented & Live-Verified** under [`building/`](file:///c:/Projects/cde/building/README.md) (including Phase 2 Docker/Kong/Mosquitto wiring, MITEC Optergy P864 BACnet Brick onboarding, and Grafana dashboard `cde-smart-building-datamart`). See **[building/VERIFICATION_GUIDE.md](file:///c:/Projects/cde/building/VERIFICATION_GUIDE.md)** to verify all layers end-to-end.
+
 Implement the **Building Vertical** Brick Ontology semantic layer, Medallion Datamart integration, and Postman API test suite (starting with the **Power Monitoring** subsystem) for our Common Data Environment (CDE), aligned with [Building_Vertical_Data_and_API_Architecture.md](file:///c:/Projects/cde/docs/Data%20Ontology/Building_Vertical_Data_and_API_Architecture.md), `Power_Monitoring_Integration_API_Spec_v0.1.pdf`, and the existing CDE infrastructure (`cde-datamart-db`, MinIO, Kong, and Mosquitto).
 
 All new deliverables should be encapsulated under a dedicated top-level module directory (`building/`) to match the repository layout (`apigw/`, `datamart/`, `MQ/`, `n8n/`, `portal/`, `grafana/`, `elk/`).

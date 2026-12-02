@@ -170,9 +170,9 @@ To keep infrastructure lightweight (**zero extra containers**), both the **Ontol
 | **`kg`** | `kg.nodes`<br>`kg.edges` | Cross-vertical Knowledge Graph (`Spatial`, `Asset`, `Telemetry`, `Incident`, `Task` nodes + `HAS_PART`, `LOCATED_IN`, `FEEDS`, `HAS_MEASUREMENT`, `AFFECTS_ASSET`, `ASSIGNED_TO` edges) synced from Brick `.ttl` and `silver.*` for multi-hop root-cause & blast-radius queries. |
 | **`raw`** | `raw.power_events` | Immutable raw CloudEvents JSONB, `(source, event_id)` unique constraint for idempotency, `is_simulated`, `is_quarantined`, Bronze S3 key. |
 | **`silver`** | `silver.fact_power_events`<br>`silver.sensor_latest_status` | Indexed historical events for cursor queries, and O(1) latest sensor status + heartbeat tracking. |
-| **`smart_building`** | `smart_building.gold_building_telemetry_rollups` | Sub-20ms dimensional datamart keyed by `(school_id, building_id, brick_equipment_uri, sensor_id, time_bucket, granularity, is_simulated)` with pivoted event counts, voltage stats, latest status, and cross-hour-accurate `downtime_seconds`. |
+| **`smart_building`** | `smart_building.gold_building_telemetry_rollups`<br>`smart_building.gold_bacnet_telemetry_rollups` | Sub-20ms Building-vertical Gold datamarts: Power rollups (`downtime_seconds`, voltage stats, event counts) and Brick-enriched Optergy P864 BACnet rollups (`avg`/`min`/`max` values, alarm counts, Brick point classes). |
 
-*(Existing MITEC BACnet tables in `silver.bacnet_*` and `mart_security.dm_bacnet_sensors` stay untouched for backward compatibility, and can later be linked into `ontology.brick_entity_mapping` / `kg` and surfaced in `smart_building.*`.)*
+*(Existing MITEC BACnet tables in `silver.bacnet_*` and `mart_security.dm_bacnet_sensors` stay 100% untouched for backward compatibility while feeding into `smart_building.gold_bacnet_telemetry_rollups` via `ontology.brick_entity_mapping`.)*
 
 ### 4.3 Repository Module Layout
 Encapsulate the Building vertical service cleanly alongside existing top-level services (`apigw/`, `datamart/`, `MQ/`, `n8n/`, `portal/`, `grafana/`, `elk/`):
@@ -205,28 +205,33 @@ building/
 | **Inventory & Live State** | `GET /v1/sensors` | List registered building sensors with their Brick spatial/equipment hierarchy and latest status. |
 | **Inventory & Live State** | `GET /v1/sensors/{sensor_id}/status` | Get latest status, voltage, alert state, and `brick_context` for one sensor. |
 | **Historical Telemetry** | `GET /v1/power-events` | Cursor-paginated event history (`school_id`, `from`, `to`, `simulated`, `limit`, `cursor`). |
-| **Gold Datamart (BI / Twin)** | `GET /v1/datamart/schools/{school_id}/summary` | Aggregated Building/Room/Panel metrics from `smart_building.gold_building_telemetry_rollups` (`building_id`, `granularity=HOURLY\|DAILY`, `include_simulated=false`). *(Alias: `GET /v1/datamart/buildings/{building_id}/summary`)* |
+| **Gold Datamart (Power)** | `GET /v1/datamart/schools/{school_id}/summary` | Aggregated Building/Room/Panel power metrics from `smart_building.gold_building_telemetry_rollups` (`building_id`, `granularity=HOURLY\|DAILY`, `include_simulated=false`). *(Alias: `GET /v1/datamart/buildings/{building_id}/summary`)* |
+| **Gold Datamart (BACnet)** | `GET /v1/datamart/bacnet/{site_code}/summary` | Brick-enriched Optergy P864 BACnet environmental & safety rollups from `smart_building.gold_bacnet_telemetry_rollups` (`granularity=HOURLY\|DAILY`). |
+| **Lakehouse ETL Triggers** | `POST /v1/etl/run`<br>`POST /v1/etl/run-bacnet` | On-demand Medallion ETL (Power Bronze→Silver→Gold and Optergy BACnet Silver→Brick→Gold) writing to PostgreSQL & MinIO Parquet. |
 | **Knowledge Graph (`kg`)** | `GET /v1/kg/assets/{uri}/impact`<br>`GET /v1/kg/assets/{uri}/root-cause` | Multi-hop downstream blast-radius (`FEEDS*`) and upstream root-cause traversal over `kg.nodes` / `kg.edges` in PostgreSQL. |
 
 ### 5.3 Future Building Subsystems Pattern
 As additional Building subsystems are onboarded (HVAC, Water, Lighting, BACnet), they follow the exact same convention without redesigning the core ontology or datamart:
 - **MQTT Topics:** `schools/{school_id}/{subsystem}/{sensor_id}/events` (e.g., `power`, `hvac`, `water`, `env`)
 - **Webhook / REST:** `/v1/{subsystem}-events` (or unified `/v1/building/events` with CloudEvents `type` routing)
-- **Ontology & KG:** Same `ontology.brick_entity_mapping` table, `kg.nodes`/`kg.edges`, and `building_schema.ttl` graph
-- **Gold Datamart:** Same `smart_building.*` schema & `/v1/datamart/schools/{school_id}/summary`
+- **Ontology & KG:** Same `ontology.brick_entity_mapping` table, `kg.nodes`/`kg.edges`, and `building/ontology/*.ttl` models
+- **Gold Datamart:** Same `smart_building.*` schema & `/v1/datamart/*` endpoints
 
 ---
 
-## 6. Phased Implementation Plan
+## 6. Phased Implementation Plan & Status
 
-1. **Phase 1 — Building Vertical Core & Power Monitoring ([to be implemented.md](file:///c:/Projects/cde/docs/Data%20Ontology/to%20be%20implemented.md)):**
-   - Brick `.ttl` ontology, SHACL validator, SPARQL-to-Postgres (`ontology` & `kg`) and Parquet sync.
+> Full end-to-end verification runbook: **[building/VERIFICATION_GUIDE.md](file:///c:/Projects/cde/building/VERIFICATION_GUIDE.md)** (`10/10` pytest tests passing).
+
+1. **Phase 1 — Building Vertical Core & Power Monitoring *(Implemented & Verified)*:**
+   - Brick `.ttl` ontology (`building_schema.ttl`), SHACL validator, SPARQL-to-Postgres (`ontology` & `kg`) and Parquet sync.
    - Medallion, Ontology & KG PostgreSQL DDL (`ontology`, `kg`, `raw`, `silver`, `smart_building`).
    - FastAPI ingestion/serving API + Standard Webhooks security + in-flight enrichment worker.
    - Polars/DuckDB `bronze_to_silver` + `silver_to_gold` ETL, sample `SCH042` Gold JSON/CSV, Postman v2.1 collection, and pytest suite.
-2. **Phase 2 — Live Infrastructure Wiring:**
-   - Provision Kong service/routes (`apigw/scripts/`) and Cedalo MQTT topic ACLs (`MQ/scripts/`) for `schools/+/power/+/events`.
-   - Enable `aiomqtt` live subscriber and Redis Streams fan-out to i-MOPS and VIZZIO 3D Digital Twin.
-3. **Phase 3 — Multi-Subsystem Building Expansion & Cross-Vertical Correlation:**
-   - Map existing MITEC BACnet environmental sensors and future HVAC/Water/Lighting assets into Brick `.ttl`.
-   - Connect `smart_building` + `mart_security` via `FEEDS` topology in CDE `kg` / `dat-shift AI` for automated root-cause fault correlation.
+2. **Phase 2 — Live Infrastructure Wiring & Grafana BI *(Implemented & Verified)*:**
+   - Containerized `cde-building-api` (`:8095`) on `cde-network` connected to live `cde-datamart-db`, `cde-minio`, `kong-redis` (DB 2), and `cde-mosquitto`.
+   - Provisioned Kong Gateway routes (`apigw/scripts/setup_building_power.ps1` / `.sh`), Cedalo/Mosquitto Dynamic Security ACLs (`MQ/scripts/setup_building_power_acl.ps1` / `.sh`), and Redis Streams → i-MOPS bridge (`src/hotpath_bridge.py`).
+   - Auto-provisioned **CDE Smart Building Data Mart** Grafana dashboard (`grafana/provisioning/dashboards/definitions/datamart/cde-smart-building-datamart.json`, `http://localhost:3000/d/cde-smart-building-datamart`).
+3. **Phase 3 — Multi-Subsystem Building Expansion & Cross-Vertical Correlation *(Optergy BACnet Implemented; HVAC/Water/AI Next)*:**
+   - **Done:** Onboarded MITEC Optergy P864 BACnet controller (`device_id: 864077`, all 12 points `AI-101..AI-202`, `AV-27126`, `BI-1..BI-7`) via `building/ontology/optergy_bacnet.ttl` + `etl/bacnet_to_smart_building.py` with zero changes to Optergy's inbound API.
+   - **Next:** Add future HVAC, Water, and Lighting `.ttl` models and connect `smart_building` + `mart_security` via `FEEDS` topology in `kg` / `dat-shift AI` for automated cross-vertical root-cause correlation.

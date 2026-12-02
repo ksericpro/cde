@@ -81,6 +81,7 @@ The **Common Data Environment (CDE)** (evolving into **`dat-shift AI`**) is an e
 | **[`apigw/`](file:///c:/Projects/cde/apigw)** | **Kong API Gateway OSS 3.9** + Redis WAF Penalty Lockout + Provisioning Scripts | • [apigw/readme.md](file:///c:/Projects/cde/apigw/readme.md)<br>• [SICC VA & Twin Guide](file:///c:/Projects/cde/apigw/docs/VA_SICC_Kong_Gateway_Implementation.md)<br>• [DORS VA Guide](file:///c:/Projects/cde/apigw/docs/VA_DORS_Kong_Gateway_Implementation.md)<br>• [WAF & Proscalar Guide](file:///c:/Projects/cde/apigw/docs/implement_waf_features.md) |
 | **[`n8n/`](file:///c:/Projects/cde/n8n)** | **n8n Workflow Orchestration Engine** (`n8n-server` + SSL `n8n-proxy`) | • [n8n/readme.md](file:///c:/Projects/cde/n8n/readme.md)<br>• [Workflow Import & Lifecycle Guide](file:///c:/Projects/cde/n8n/docs/workflow_import_and_management_guide.md) |
 | **[`datamart/`](file:///c:/Projects/cde/datamart)** | **Medallion Data Lakehouse** (MinIO + PostgreSQL 16 + Node.js ETL, Gold Explorer & BACnet Adapter) | • [docs/bacnet-integrate-setup.md](file:///c:/Projects/cde/docs/bacnet-integrate-setup.md)<br>• [datamart/etl/imops_datamart_etl.js](file:///c:/Projects/cde/datamart/etl/imops_datamart_etl.js)<br>• [datamart/sql/01_init_schemas_and_tables.sql](file:///c:/Projects/cde/datamart/sql/01_init_schemas_and_tables.sql) |
+| **[`building/`](file:///c:/Projects/cde/building)** | **Smart Building Vertical** (Brick Ontology v1.4, PostgreSQL Knowledge Graph `kg`, FastAPI Power & Optergy BACnet Gold Pipeline) | • [building/README.md](file:///c:/Projects/cde/building/README.md)<br>• [building/VERIFICATION_GUIDE.md](file:///c:/Projects/cde/building/VERIFICATION_GUIDE.md)<br>• [Building Architecture](file:///c:/Projects/cde/docs/Data%20Ontology/Building_Vertical_Data_and_API_Architecture.md) |
 | **[`MQ/`](file:///c:/Projects/cde/MQ)** | **CDE Message Queue** (Eclipse Mosquitto 2 + Cedalo Management Center 2.6.4) | • [MQ/readme.md](file:///c:/Projects/cde/MQ/readme.md)<br>• [MQ/production_mq_manual.md](file:///c:/Projects/cde/MQ/production_mq_manual.md)<br>• [MQ/quickstart.md](file:///c:/Projects/cde/MQ/quickstart.md) |
 | **[`portal/`](file:///c:/Projects/cde/portal)** | **Unified CDE / `dat-shift AI` Master Portal** (Service Launchpad, Workspace & Live Health Matrix) | • [portal/readme.md](file:///c:/Projects/cde/portal/readme.md)<br>• [portal/scripts/deploy_portal.sh](file:///c:/Projects/cde/portal/scripts/deploy_portal.sh)<br>• [portal/scripts/deploy_portal.ps1](file:///c:/Projects/cde/portal/scripts/deploy_portal.ps1) |
 | **[`grafana/`](file:///c:/Projects/cde/grafana)** | **Grafana + Prometheus + cAdvisor + Node Exporter** Monitoring & Gold BI Dashboards | • [grafana/readme.md](file:///c:/Projects/cde/grafana/readme.md)<br>• [Grafana & Prometheus Setup Guide](file:///c:/Projects/cde/grafana/docs/Grafana_Prometheus_Monitoring_Setup.md) |
@@ -101,11 +102,12 @@ The **Common Data Environment (CDE)** (evolving into **`dat-shift AI`**) is an e
 | **Kong WAF Redis Store** | `kong-redis` | `6380` | `localhost:6380` | *(Internal `cde-network`)* | Internal (`kong-redis:6379`) |
 | **n8n Workflow Engine** | `n8n-proxy` / `n8n-server` | `5678` | [https://localhost:5678](https://localhost:5678) | *(Internal / LAN only)* | Reset via `docker exec -it n8n-server n8n user-management:reset` |
 | **CDE Gold Explorer & BACnet Adapter** | `cde-datamart-etl` | `8090` | • [http://localhost:8090/](http://localhost:8090/)<br>• [http://localhost:8090/catalog](http://localhost:8090/catalog) | Proxied via Kong `:8088` | Kong Key: `cde_live_demo_2026_key` (Data Mart)<br>BACnet Key: `zaarr-bacnet-gw01-key-2026` |
+| **CDE Smart Building Vertical API** | `cde-building-api` | `8095` | • [http://localhost:8095/docs](http://localhost:8095/docs)<br>• [http://localhost:8095/health](http://localhost:8095/health) | Proxied via Kong `:8088` (`/v1/*`) | Kong Key: `cde-building-power-key-2026`<br>Standard Webhooks HMAC (`whsec_...`) |
 | **PostgreSQL Data Mart DB** | `cde-datamart-db` | `5433` | `localhost:5433` (`cde_datamart`) | *(Internal / LAN only)* | `cdeadmin` / `cdepassword123` |
 | **MinIO Object Storage Console** | `cde-minio` | `9001` *(S3: `9000`)* | [http://localhost:9001](http://localhost:9001) | *(Internal / LAN only)* | `cdeadmin` / `cdepassword123` |
-| **Mosquitto MQTT (TCP & WebSockets)** | `cde-mosquitto` | `1883` *(TCP)*<br>`9002` *(WS)* | `mqtt://localhost:1883`<br>`ws://localhost:9002` | **`wss://isems-office-cde-mq.somesolutions.xyz:443`** | • Publisher: `cde-publisher` / `CdePub!4mT#8nW2xV9kJ6p`<br>• Subscriber: `client_alarms` / `alarmpass123` |
+| **Mosquitto MQTT (TCP & WebSockets)** | `cde-mosquitto` | `1883` *(TCP)*<br>`9002` *(WS)* | `mqtt://localhost:1883`<br>`ws://localhost:9002` | **`wss://isems-office-cde-mq.somesolutions.xyz:443`** | • Publisher: `cde-publisher` / `CdePub!4mT#8nW2xV9kJ6p`<br>• Subscriber: `client_alarms` / `alarmpass123`<br>• Building Power: `school-power-pub` / `cde-building-sub` |
 | **Cedalo MQTT Management UI** | `cde-mq-ui` | `8089` | [http://localhost:8089](http://localhost:8089) | **[https://isems-office-cde-celado.somesolutions.xyz/](https://isems-office-cde-celado.somesolutions.xyz/)** | `admin` / `MmcUi!7bY#3cF9qH5sL2dE` *(Local default: `cdepassword123`)* |
-| **Grafana BI & Monitoring** | `cde-grafana` | `3000` | [http://localhost:3000/d/cde-security-datamart](http://localhost:3000/d/cde-security-datamart) | *(Internal / LAN only)* | `admin` / `cdepassword123` |
+| **Grafana BI & Monitoring** | `cde-grafana` | `3000` | • [Security Data Mart](http://localhost:3000/d/cde-security-datamart)<br>• [Smart Building Data Mart](http://localhost:3000/d/cde-smart-building-datamart) | *(Internal / LAN only)* | `admin` / `cdepassword123` |
 | **Prometheus TSDB** | `cde-prometheus` | `9090` | [http://localhost:9090](http://localhost:9090) | *(Internal / LAN only)* | No login required locally |
 | **Kibana & Elasticsearch** | `cde-kibana` / `cde-elasticsearch` | `5601` / `9200` | [http://localhost:5601](http://localhost:5601) | *(Internal / LAN only)* | Local ELK Stack |
 
@@ -180,15 +182,38 @@ Full manual: **[MQ/production_mq_manual.md](file:///c:/Projects/cde/MQ/productio
 
 ---
 
+### 4.5 Pipeline 5: Smart Building Vertical (Brick Ontology, Knowledge Graph, Power & Optergy BACnet)
+Full guides: **[building/README.md](file:///c:/Projects/cde/building/README.md)**, **[building/VERIFICATION_GUIDE.md](file:///c:/Projects/cde/building/VERIFICATION_GUIDE.md)**, and **[Building_Vertical_Data_and_API_Architecture.md](file:///c:/Projects/cde/docs/Data%20Ontology/Building_Vertical_Data_and_API_Architecture.md)**
+
+* **Brick Ontology & Knowledge Graph (`ontology` & `kg`):** SHACL-validated Brick Schema v1.4 models (`building/ontology/building_schema.ttl` for `SCH042` Power + `building/ontology/optergy_bacnet.ttl` for MITEC Optergy P864's 12 BACnet sensors) synced via SPARQL into PostgreSQL `ontology.brick_entity_mapping` (13 sensors), `kg.nodes` (30 nodes), `kg.edges` (48 edges), and MinIO `s3://lake-curated/building/dim_brick_entities.parquet`.
+* **Kong Gateway Service:** `cde-building-power-service` (`X-API-Key: cde-building-power-key-2026`, `600 req/min`, raw-body passthrough for Standard Webhooks HMAC-SHA256) proxying `/v1/power-events`, `/v1/sensors`, `/v1/datamart/*`, `/v1/kg/*`, and `/v1/etl/*` to `cde-building-api:8095`.
+* **Zero-Disruption Optergy BACnet Enrichment:** Optergy's inbound API (`POST /api/v1/bacnet/telemetry`) remains 100% unchanged; `POST /v1/etl/run-bacnet` enriches `silver.bacnet_sensor_history` with Brick URIs/classes into `smart_building.gold_bacnet_telemetry_rollups` and MinIO Gold Parquet.
+* **Live Streaming & Hot Path:** Subscribes to `cde-mosquitto` (`schools/+/power/+/events`), isolates `simulated: true` events from production alerts/Gold rollups, publishes enriched events to Redis Streams (`kong-redis:6380`, DB `2`), and visualizes everything on Grafana (`http://localhost:3000/d/cde-smart-building-datamart`).
+* **Quick Commands (PowerShell):**
+  ```powershell
+  # Deploy cde-building-api (:8095), apply 5-schema DDL & sync all Brick .ttl models:
+  .\building\scripts\deploy_building.ps1 -EnableMqtt
+
+  # Provision Kong routes (:8088) & Mosquitto Dynamic Security ACLs:
+  .\apigw\scripts\setup_building_power.ps1
+  .\MQ\scripts\setup_building_power_acl.ps1
+
+  # Run automated validation & pytest suite (10 tests):
+  uv run --project building pytest -v
+  ```
+
+---
+
 ## 5. CDE Medallion Data Lakehouse (MinIO S3 + PostgreSQL Data Mart)
 
-The CDE platform implements a **3-Tier Medallion Data Lakehouse** that stores data simultaneously in **MinIO Object Storage (`http://localhost:9001`)** for immutable file archiving and **PostgreSQL (`cde-datamart-db :5433`)** for `<5ms` SQL queries, REST/CSV APIs, and Grafana BI dashboards:
+The CDE platform implements a **3-Tier Medallion Data Lakehouse** plus **Semantic Ontology (`ontology`) & Knowledge Graph (`kg`)** layers across **MinIO Object Storage (`http://localhost:9001`)** and **PostgreSQL (`cde-datamart-db :5433`)**:
 
-| Medallion Zone | MinIO Bucket (`:9000` / `:9001`) | PostgreSQL Schema & Tables (`:5433`) | Purpose |
+| Medallion / Semantic Zone | MinIO Bucket (`:9000` / `:9001`) | PostgreSQL Schema & Tables (`:5433`) | Purpose |
 | :--- | :--- | :--- | :--- |
-| **1. Bronze (Raw)** | **`s3://lake-raw/`**<br>• `imops/dt=YYYY-MM-DD/*.json.gz`<br>• `bacnet/telemetry/dt=YYYY-MM-DD/*.json.gz`<br>• `bacnet/devices/dt=YYYY-MM-DD/*.json.gz` | **`raw.*`**<br>• `raw.imops_api_payloads`<br>• `raw.imops_ingestion_manifest`<br>• `raw.etl_watermarks` | Immutable compressed `.json.gz` backups of every polled/pushed payload + SHA-256 ingestion manifest. |
-| **2. Silver (Curated)** | **`s3://lake-curated/`**<br>• `security/dt=YYYY-MM-DD/*.json`<br>• `bacnet/dt=YYYY-MM-DD/latest_sensors.json` | **`silver.*`**<br>• `silver.dim_location`, `dim_device`, `dim_incident_type`<br>• `silver.fact_incidents_current` & `fact_incident_state_history`<br>• `silver.bacnet_controllers` & `bacnet_sensor_history` | Cleaned, conformed Star Schema with MTTA, MTTR, SLA breach flags, and full BACnet time-series sensor history. |
-| **3. Gold (Published)** | **`s3://lake-publish/`**<br>• `mart_security/dm_daily_site_kpis.json` & `.csv`<br>• `mart_security/dm_incident_hotspots.json` & `.csv`<br>• `mart_security/dm_sla_compliance.json` & `.csv`<br>• `mart_security/dm_device_reliability.json` & `.csv`<br>• `mart_security/dm_bacnet_sensors.json` & `.csv` | **`mart_security.*`**<br>• `mart_security.dm_daily_site_kpis`<br>• `mart_security.dm_incident_hotspots`<br>• `mart_security.dm_sla_compliance`<br>• `mart_security.dm_device_reliability`<br>• `mart_security.dm_bacnet_sensors` | Powers the **Gold Web Explorer (`:8090/`)**, **Data Catalogue (`:8090/catalog`)**, **Kong Gold REST/CSV APIs (`:8088/api/v1/datamart/security/*`)**, and **Grafana (`:3000/d/cde-security-datamart`)**. |
+| **0. Ontology & Knowledge Graph** | **`s3://lake-curated/building/`**<br>• `dim_brick_entities.parquet` | **`ontology.*` & `kg.*`**<br>• `ontology.brick_entity_mapping`<br>• `kg.nodes` & `kg.edges` | SHACL-validated Brick v1.4 sensor-to-URI lookup (`SCH042` Power + 12 MITEC Optergy BACnet points) and recursive SQL multi-hop impact & root-cause graph. |
+| **1. Bronze (Raw)** | **`s3://lake-raw/`**<br>• `imops/dt=YYYY-MM-DD/*.json.gz`<br>• `bacnet/telemetry/dt=YYYY-MM-DD/*.json.gz`<br>• `bacnet/devices/dt=YYYY-MM-DD/*.json.gz`<br>• `building/power/dt=YYYY-MM-DD/*.json.gz` | **`raw.*`**<br>• `raw.imops_api_payloads`, `imops_ingestion_manifest`, `etl_watermarks`<br>• `raw.power_events` *(idempotency `(source, event_id)` + quarantine DLQ)* | Immutable compressed `.json.gz` backups of every polled/pushed payload + CloudEvents deduplication & unmapped sensor quarantine. |
+| **2. Silver (Curated)** | **`s3://lake-curated/`**<br>• `security/dt=YYYY-MM-DD/*.json`<br>• `bacnet/dt=YYYY-MM-DD/latest_sensors.json`<br>• `building/power/events/dt=YYYY-MM-DD/*.parquet` | **`silver.*`**<br>• `silver.dim_location`, `dim_device`, `dim_incident_type`<br>• `silver.fact_incidents_current` & `fact_incident_state_history`<br>• `silver.bacnet_controllers` & `bacnet_sensor_history`<br>• `silver.fact_power_events` & `sensor_latest_status` | Cleaned, conformed Star Schema with MTTA/MTTR/SLA flags, BACnet sensor history, and Brick-enriched Power event history + O(1) latest status. |
+| **3. Gold (Published)** | **`s3://lake-publish/`**<br>• `mart_security/*.json` & `.csv`<br>• `building_datamart/granularity=HOURLY\|DAILY/school_id=*/rollups.parquet`<br>• `building_datamart/subsystem=bacnet/.../rollups.parquet` | **`mart_security.*`** *(Security Vertical)*<br>• `dm_daily_site_kpis`, `dm_incident_hotspots`, `dm_sla_compliance`, `dm_device_reliability`, `dm_bacnet_sensors`<br>**`smart_building.*`** *(Building Vertical)*<br>• `gold_building_telemetry_rollups`<br>• `gold_bacnet_telemetry_rollups` | Powers the **Gold Web Explorer (`:8090/`)**, **Kong Security & Smart Building REST APIs (`:8088`)**, and **Grafana BI Dashboards** (`cde-security-datamart` & `cde-smart-building-datamart`). |
 
 ---
 
