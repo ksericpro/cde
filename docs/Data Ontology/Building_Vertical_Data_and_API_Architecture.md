@@ -2,7 +2,7 @@
 
 > **Purpose:** Define how Building Management System (BMS / MEP) data — starting with **Power Monitoring** and expanding to **HVAC, Environmental/BACnet, Lighting, and Water** — is modeled, ingested, stored, and exposed through APIs within the Common Data Environment (CDE), aligned with Brick Schema, CloudEvents 1.0, the **CDE Ontology & Knowledge Graph (`ontology` / `kg`)**, and the existing CDE stack (`Kong`, `Mosquitto`, `MinIO`, `PostgreSQL`, `Redis`, `i-MOPS`, `VIZZIO Digital Twin`).
 
-![CDE Smart Building Vertical — Optergy P864 BACnet to Brick Ontology & Medallion Lakehouse Pipeline](../../presentation/Smart%20Building%20Data%20Pipeline%20Infographic.png)
+![CDE Smart Building Vertical — Optergy P864 BACnet to Brick Ontology & Medallion Lakehouse Pipeline](../../presentation/Optery%20Data%20Pipeline%20Infographic.png)
 
 ---
 
@@ -234,6 +234,11 @@ As additional Building subsystems are onboarded (HVAC, Water, Lighting, BACnet),
    - Containerized `cde-building-api` (`:8095`) on `cde-network` connected to live `cde-datamart-db`, `cde-minio`, `kong-redis` (DB 2), and `cde-mosquitto`.
    - Provisioned Kong Gateway routes (`apigw/scripts/setup_building_power.ps1` / `.sh`), Cedalo/Mosquitto Dynamic Security ACLs (`MQ/scripts/setup_building_power_acl.ps1` / `.sh`), and Redis Streams → i-MOPS bridge (`src/hotpath_bridge.py`).
    - Auto-provisioned **CDE Smart Building Data Mart** Grafana dashboard (`grafana/provisioning/dashboards/definitions/datamart/cde-smart-building-datamart.json`, `http://localhost:3000/d/cde-smart-building-datamart`).
-3. **Phase 3 — Multi-Subsystem Building Expansion & Cross-Vertical Correlation *(Optergy BACnet Implemented; HVAC/Water/AI Next)*:**
-   - **Done:** Onboarded MITEC Optergy P864 BACnet controller (`device_id: 864077`, all 12 points `AI-101..AI-202`, `AV-27126`, `BI-1..BI-7`) via `building/ontology/optergy_bacnet.ttl` + `etl/bacnet_to_smart_building.py` with zero changes to Optergy's inbound API.
-   - **Next:** Add future HVAC, Water, and Lighting `.ttl` models and connect `smart_building` + `mart_security` via `FEEDS` topology in `kg` / `dat-shift AI` for automated cross-vertical root-cause correlation.
+3. **Phase 3A — Optergy P864 BACnet Brick Onboarding *(Implemented & Verified)*:**
+   - Onboarded MITEC Optergy P864 BACnet controller (`device_id: 864077`, all 12 points `AI-101..AI-202`, `AV-27126`, `BI-1..BI-7`) via `building/ontology/optergy_bacnet.ttl` + `etl/bacnet_to_smart_building.py` with zero changes to Optergy's inbound API.
+4. **Phase 4 — Proscalar Access Control & Fire Brick/KG Onboarding & Cross-Vertical Correlation *(Priority 1 — Immediate Next)*:**
+   - **Zero-Disruption Integration:** Keep existing Proscalar webhook (`POST /api/proscalar/webhook` → Kong WAF → n8n → iMOPS → `mart_security.*`) and TPI door census poll 100% unchanged.
+   - **Brick & KG Modeling (`building/ontology/proscalar_access_fire.ttl`):** Model Proscalar access controllers, doors, readers, and fire panels as `brick:Security_Equipment` / `brick:Fire_Safety_System` assets linked via `LOCATED_IN` (`Room`) and upstream electrical `FEEDS` edges (`Breaker_Panel DB-2A FEEDS Proscalar_Controller`).
+   - **Cross-Vertical Root-Cause Correlation (`GET /v1/kg/correlations` + Grafana + `dat-shift AI`):** Correlate Building-vertical electrical faults (`POWER_LOSS` on `DB-2A`) with simultaneous Security-vertical Proscalar events (`1000` Power Fail, `4001` Reader Tamper/Offline, `12008` Fire Cluster) so CDE isolates the single upstream electrical root cause instead of raising duplicate security alerts.
+5. **Phase 3B — Additional BMS Disciplines *(On-Demand — Future Hardware)*:**
+   - Add HVAC (chillers/AHUs/VAVs), Water meters, and Lighting `.ttl` models under `building/ontology/` feeding `smart_building.*` as new sites/vendors are onboarded (auto-discovered by the existing multi-ontology loader with zero code changes).

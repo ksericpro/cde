@@ -80,7 +80,7 @@ Full guide: **[docs/bacnet-integrate-setup.md](file:///c:/Projects/cde/docs/bacn
 ### 4.2 Pipeline 2: Proscalar Access Control & Fire Alarms $\rightarrow$ Kong WAF $\rightarrow$ n8n $\rightarrow$ iMOPS
 Full guides: **[apigw/docs/implement_waf_features.md](file:///c:/Projects/cde/apigw/docs/implement_waf_features.md)** and **[n8n/readme.md](file:///c:/Projects/cde/n8n/readme.md)**
 
-![Proscalar to iMOPS Security Pipeline](presentation/4.%20Proscalar%20to%20iMOPS%20Security%20Pipeline.png)
+![Proscalar Access Control & Fire — Integration Architecture Flows](presentation/Proscalar%20Integration%20Architecture%20Flows.png)
 
 * **Kong Gateway Service:** `imops-proscalar-n8n-service` (`POST /api/proscalar/webhook` $\rightarrow$ `http://n8n-server:5678/webhook/proscalar`).
 * **Redis WAF Penalty Box (`kong-redis`):** Enforces a sliding burst limit (`30` requests per `10s` window in `waf:rate:<ip>`) and locks out offending IPs for `60s` (`waf:ban:<ip>`, returning `429 Too Many Requests` at the edge), with a `100ms` fail-open timeout so life-safety alarms are never dropped.
@@ -127,7 +127,7 @@ Full manual: **[MQ/production_mq_manual.md](file:///c:/Projects/cde/MQ/productio
 ### 4.5 Pipeline 5: Smart Building Vertical (Brick Ontology, Knowledge Graph, Power & Optergy BACnet)
 Full guides: **[building/README.md](file:///c:/Projects/cde/building/README.md)**, **[building/VERIFICATION_GUIDE.md](file:///c:/Projects/cde/building/VERIFICATION_GUIDE.md)**, **[Building_Vertical_Data_and_API_Architecture.md](file:///c:/Projects/cde/docs/Data%20Ontology/Building_Vertical_Data_and_API_Architecture.md)**, and **[Optergy_P864_Brick_CDE_Architecture.docx](file:///c:/Projects/cde/presentation/Optergy_P864_Brick_CDE_Architecture.docx)**
 
-![CDE Smart Building Vertical — Optergy P864 BACnet to Brick Ontology & Medallion Lakehouse Pipeline](presentation/Smart%20Building%20Data%20Pipeline%20Infographic.png)
+![CDE Smart Building Vertical — Optergy P864 BACnet to Brick Ontology & Medallion Lakehouse Pipeline](presentation/Optery%20Data%20Pipeline%20Infographic.png)
 
 * **Brick Ontology & Knowledge Graph (`ontology` & `kg`):** SHACL-validated Brick Schema v1.4 models (`building/ontology/building_schema.ttl` for `SCH042` Power + `building/ontology/optergy_bacnet.ttl` for MITEC Optergy P864's 12 BACnet sensors) synced via SPARQL into PostgreSQL `ontology.brick_entity_mapping` (13 sensors), `kg.nodes` (30 nodes), `kg.edges` (48 edges), and MinIO `s3://lake-curated/building/dim_brick_entities.parquet`.
 * **Kong Gateway Service:** `cde-building-power-service` (`X-API-Key: cde-building-power-key-2026`, `600 req/min`, raw-body passthrough for Standard Webhooks HMAC-SHA256) proxying `/v1/power-events`, `/v1/sensors`, `/v1/datamart/*`, `/v1/kg/*`, and `/v1/etl/*` to `cde-building-api:8095`.
@@ -199,8 +199,11 @@ Implemented in **[`portal/`](file:///c:/Projects/cde/portal/readme.md)** (`cde-p
 
 ---
 
-## 8. Next-Stage Roadmap
+## 8. Next-Stage Roadmap (Prioritized)
 
-1. **Master Portal Integration for Smart Building Vertical:** Add `cde-building-api` (`:8095/docs`) and the `cde-smart-building-datamart` Grafana link + live `/health` probe into `portal/`.
-2. **Smart Building Multi-Discipline Expansion:** Onboard additional BMS disciplines (HVAC chillers/AHUs, Water meters, Lighting panels) as new Brick `.ttl` models under `building/ontology/` feeding `smart_building.*`.
-3. **Cross-Vertical Fault Correlation & `dat-shift AI`:** Connect `smart_building` (Power/BMS) and `mart_security` (CCTV/Access) via `kg.edges` (`FEEDS` topology) for automated root-cause correlation, predictive risk scoring, Spatial RAG assistant, and 8-Part Intelligent Work Orders (`/responder` PWA).
+1. **Priority 1 — Phase 4: Proscalar Access Control & Fire Brick/KG Onboarding + Cross-Vertical Fault Correlation *(Immediate Next)*:**
+   * Keep existing Proscalar Kong WAF → n8n → iMOPS → `mart_security.*` pipeline 100% unchanged.
+   * Model Proscalar access controllers, doors, readers, and fire panels (`brick:Security_Equipment`, `brick:Fire_Safety_System`) in `building/ontology/proscalar_access_fire.ttl` linked via `LOCATED_IN` (`Room`) and `FEEDS` (`Breaker_Panel → Proscalar_Controller`) in `kg.nodes` / `kg.edges`.
+   * Build cross-vertical root-cause correlation (`GET /v1/kg/correlations` + Grafana panel) linking Building-vertical electrical faults (`POWER_LOSS`) with simultaneous Proscalar events (`1000` Power Fail, `4001` Reader Offline, `12008` Fire Cluster) via `kg` `FEEDS*` traversal.
+2. **Priority 2 — Master Portal Integration for Smart Building Vertical:** Add `cde-building-api` (`:8095/docs`) and the `cde-smart-building-datamart` Grafana link + live `/health` probe into `portal/`.
+3. **Priority 3 — Phase 3B: On-Demand Multi-Discipline BMS Expansion & `dat-shift AI`:** Onboard additional BMS disciplines (HVAC chillers/AHUs, Water meters, Lighting panels) as new Brick `.ttl` models under `building/ontology/` as hardware becomes available, feeding predictive risk scoring, Spatial RAG, and 8-Part Intelligent Work Orders (`/responder` PWA).
