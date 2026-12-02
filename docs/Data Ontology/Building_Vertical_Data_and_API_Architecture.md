@@ -2,6 +2,8 @@
 
 > **Purpose:** Define how Building Management System (BMS / MEP) data — starting with **Power Monitoring** and expanding to **HVAC, Environmental/BACnet, Lighting, and Water** — is modeled, ingested, stored, and exposed through APIs within the Common Data Environment (CDE), aligned with Brick Schema, CloudEvents 1.0, the **CDE Ontology & Knowledge Graph (`ontology` / `kg`)**, and the existing CDE stack (`Kong`, `Mosquitto`, `MinIO`, `PostgreSQL`, `Redis`, `i-MOPS`, `VIZZIO Digital Twin`).
 
+![CDE Smart Building Vertical — Optergy P864 BACnet to Brick Ontology & Medallion Lakehouse Pipeline](../../presentation/Smart%20Building%20Data%20Pipeline%20Infographic.png)
+
 ---
 
 ## 1. Platform Verticals & Cross-Vertical Intelligence

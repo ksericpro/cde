@@ -6,71 +6,7 @@ The **Common Data Environment (CDE)** (evolving into **`dat-shift AI`**) is an e
 
 ## 1. End-to-End Master Architecture
 
-```text
- ══════════════════════════════════════════════════════════════════════════════════════════════════════════════
-                           COMMON DATA ENVIRONMENT (CDE) / dat-shift AI PLATFORM
- ══════════════════════════════════════════════════════════════════════════════════════════════════════════════
-
-  [ EDGE OT, CAMERAS & PHYSICAL SECURITY ]
-  ├── SICC (SOV 38ALT) 21 Vizzio VA Cameras ───┐
-  ├── DORS 4 VA Cameras ───────────────────────┤
-  ├── Proscalar Access Control & Fire Alarms ──┼──► [ Cloudflare Tunnel / LAN Ingress ]
-  └── MITEC BACnet GW (zaarr-bacnet-gw-01) ────┘    (https://isems-office-cde.somesolutions.xyz)
-      (Optergy P864 • 12 Env & Alarm Sensors)                      │
-                                                                   ▼
-  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-  │                        1. PERIMETER API GATEWAY & WAF — KONG OSS 3.9 (:8088 / :8443)                     │
-  │  • Services: imops-sicc-incident-service | imops-dors-incident-service | imops-proscalar-n8n-service     │
-  │              cde-bacnet-adapter-service  | cde-security-datamart-service                                 │
-  │              imops-twin-rest-service     | imops-twin-realtime-service                                   │
-  │  • Security: key-auth (X-API-Key), basic-auth, ACLs, rate-limiting, Lua Request Translator               │
-  │  • WAF Jail: kong-redis (:6380) 30 req/10s burst detector + 60s IP Penalty Lockout (fail-open for safety)│
-  └──────────┬───────────────────────────────┬───────────────────────────────────┬───────────────────────────┘
-             │                               │                                   │
-             ▼ (VA Cameras)                  ▼ (Proscalar Webhooks)              ▼ (BACnet Telemetry & Devices)
-  ┌─────────────────────┐        ┌──────────────────────────┐        ┌───────────────────────────────────────┐
-  │Lua Request Mutator  │        │  2. n8n WORKFLOW ENGINE  │        │ 3. CDE BACNET & DATAMART ENGINE (:8090│
-  │(GET/POST -> JSON +  │        │     (HTTPS :5678)        │        │ • <5ms HTTP 202 Edge ACK & Retry Queue│
-  │ Live Unix Timestamp)│        │ • Event Classifier       │        │ • Massages 12 Optergy P864 Sensors    │
-  └──────────┬──────────┘        │ • Office-Hours Door      │        │ • Polls iMOPS REST & MongoDB          │
-             │                   │   Suppress (Mon-Fri 9-17)│        │ • Gold Web Explorer (:8090/) &        │
-             │                   │ • Proscalar TPI Door Poll│        │   Data Catalogue (:8090/catalog)      │
-             │                   └───────────┬──────────────┘        └───────────┬───────────────┬───────────┘
-             │                               │                                   │               │
-             └───────────────┬───────────────┘                                   │               │
-                             ▼                                                   ▼               │
-  ┌───────────────────────────────────────────────────────────────────────────────────┐          │
-  │                     4. iMOPS OPERATIONAL PLATFORM (:13000 & MongoDB :27017)       │          │
-  │  • POST /api/incidents/monitor (VA & Proscalar Incidents)                         │          │
-  │  • POST /api/v1/sensors/bacnet/updates & /controller-status (MITEC BACnet Sensors)│          │
-  │  • GET  /api/visualization/* + WebSocket (/ws & /socket.io) -> Vizzio 3D Twin     │          │
-  └───────────────────────────────────────────────────────────────────────────────────┘          │
-                                                                                                 ▼
-  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-  │                5. CDE MEDALLION DATA LAKEHOUSE (Dual Storage: MinIO S3 + PostgreSQL :5433)               │
-  │                                                                                                          │
-  │  [ BRONZE / RAW ]                    [ SILVER / CURATED ]                 [ GOLD / PUBLISHED MARTS ]     │
-  │  • MinIO: s3://lake-raw/*.json.gz    • PG: silver.dim_location,           • PG: mart_security.           │
-  │  • PG: raw.imops_api_payloads              dim_device, dim_incident_type        dm_daily_site_kpis,      │
-  │        raw.imops_ingestion_manifest        fact_incidents_current               dm_incident_hotspots,    │
-  │        raw.etl_watermarks                  bacnet_controllers                   dm_sla_compliance,       │
-  │                                            bacnet_sensor_history                dm_device_reliability,   │
-  │                                      • MinIO: s3://lake-curated/*.json          dm_bacnet_sensors        │
-  │                                                                           • MinIO: s3://lake-publish/    │
-  │                                                                                    *.json & *.csv        │
-  └──────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘
-                                                         │
-             ┌───────────────────────────────────────────┼───────────────────────────────────────────┐
-             ▼                                           ▼                                           ▼
-  ┌─────────────────────────────┐         ┌─────────────────────────────┐         ┌──────────────────────────┐
-  │ 6. CDE MESSAGE QUEUE (MQTT) │         │ 7. OBSERVABILITY & LOGGING  │         │ 8. dat-shift AI ROADMAP  │
-  │ • cde-mosquitto (:1883/9002)│         │ • Grafana BI (:3000)        │         │ • Topological Root-Cause │
-  │ • Cedalo Admin UI (:8089)   │         │ • Prometheus TSDB (:9090)   │         │   Fault Correlation      │
-  │ • Dynamic Security & ACLs   │         │ • Node Exporter (:9100)     │         │ • Contextual Risk Engine │
-  │ • Cloudflare Tunnel WSS:    │         │ • cAdvisor (:8080)          │         │ • Cognitive AI Assistant │
-  │   isems-office-cde-mq...    │         │ • ELK Stack (:9200 / :5601) │         │ • 8-Part Work Orders     │
-  └─────────────────────────────┘         └─────────────────────────────┘         └──────────────────────────┘
-```
+![Overall Common Data Environment (CDE) Master Architecture](presentation/2.%20Common%20Data%20Environment%20Master%20Architecture.png)
 
 ---
 
@@ -118,6 +54,8 @@ The **Common Data Environment (CDE)** (evolving into **`dat-shift AI`**) is an e
 ### 4.1 Pipeline 1: BACnet Edge Gateway (`zaarr-bacnet-gw-01` @ MITEC) $\rightarrow$ CDE $\rightarrow$ iMOPS & Medallion Lakehouse
 Full guide: **[docs/bacnet-integrate-setup.md](file:///c:/Projects/cde/docs/bacnet-integrate-setup.md)**
 
+![BACnet Edge to iMOPS Lakehouse Pipeline](presentation/5.%20BACnet%20Edge%20to%20iMOPS%20Lakehouse%20Pipeline.png)
+
 * **Site:** `Malaysia International Trade and Exhibition Centre` (Optergy P864 controller `device_id: 864077`, 12 sensors: 5 continuous wireless environmental points `AI-101`, `AI-102`, `AV-27126`, `AI-201`, `AI-202` + 7 safety/security dry contacts `BI-1`..`BI-7`).
 * **Kong Gateway Service:** `cde-bacnet-adapter-service` (`X-API-Key: zaarr-bacnet-gw01-key-2026`, `600 req/min` rate limit).
 * **Inbound Endpoints (via Cloudflare Tunnel `https://isems-office-cde.somesolutions.xyz` or `:8088`):**
@@ -142,6 +80,8 @@ Full guide: **[docs/bacnet-integrate-setup.md](file:///c:/Projects/cde/docs/bacn
 ### 4.2 Pipeline 2: Proscalar Access Control & Fire Alarms $\rightarrow$ Kong WAF $\rightarrow$ n8n $\rightarrow$ iMOPS
 Full guides: **[apigw/docs/implement_waf_features.md](file:///c:/Projects/cde/apigw/docs/implement_waf_features.md)** and **[n8n/readme.md](file:///c:/Projects/cde/n8n/readme.md)**
 
+![Proscalar to iMOPS Security Pipeline](presentation/4.%20Proscalar%20to%20iMOPS%20Security%20Pipeline.png)
+
 * **Kong Gateway Service:** `imops-proscalar-n8n-service` (`POST /api/proscalar/webhook` $\rightarrow$ `http://n8n-server:5678/webhook/proscalar`).
 * **Redis WAF Penalty Box (`kong-redis`):** Enforces a sliding burst limit (`30` requests per `10s` window in `waf:rate:<ip>`) and locks out offending IPs for `60s` (`waf:ban:<ip>`, returning `429 Too Many Requests` at the edge), with a `100ms` fail-open timeout so life-safety alarms are never dropped.
 * **n8n Orchestration (`:5678`):**
@@ -152,6 +92,8 @@ Full guides: **[apigw/docs/implement_waf_features.md](file:///c:/Projects/cde/ap
 
 ### 4.3 Pipeline 3: SICC (`SOV @ 38ALT`) & DORS Video Analytics Cameras $\rightarrow$ Kong $\rightarrow$ iMOPS & Vizzio 3D Digital Twin
 Full guides: **[apigw/docs/VA_SICC_Kong_Gateway_Implementation.md](file:///c:/Projects/cde/apigw/docs/VA_SICC_Kong_Gateway_Implementation.md)** and **[apigw/docs/VA_DORS_Kong_Gateway_Implementation.md](file:///c:/Projects/cde/apigw/docs/VA_DORS_Kong_Gateway_Implementation.md)**
+
+![SICC Video Analytics Digital Twin Pipeline](presentation/3.%20SICC%20Video%20Analytics%20Digital%20Twin%20Pipeline.png)
 
 * **Inbound VA Camera Translation (`imops-sicc-incident-service` & `imops-dors-incident-service`):**
   * Exposes 21 SICC camera routes (`/va/sov-38alt-...`) and 4 DORS camera routes (`/va/dors-...`).
@@ -183,7 +125,9 @@ Full manual: **[MQ/production_mq_manual.md](file:///c:/Projects/cde/MQ/productio
 ---
 
 ### 4.5 Pipeline 5: Smart Building Vertical (Brick Ontology, Knowledge Graph, Power & Optergy BACnet)
-Full guides: **[building/README.md](file:///c:/Projects/cde/building/README.md)**, **[building/VERIFICATION_GUIDE.md](file:///c:/Projects/cde/building/VERIFICATION_GUIDE.md)**, and **[Building_Vertical_Data_and_API_Architecture.md](file:///c:/Projects/cde/docs/Data%20Ontology/Building_Vertical_Data_and_API_Architecture.md)**
+Full guides: **[building/README.md](file:///c:/Projects/cde/building/README.md)**, **[building/VERIFICATION_GUIDE.md](file:///c:/Projects/cde/building/VERIFICATION_GUIDE.md)**, **[Building_Vertical_Data_and_API_Architecture.md](file:///c:/Projects/cde/docs/Data%20Ontology/Building_Vertical_Data_and_API_Architecture.md)**, and **[Optergy_P864_Brick_CDE_Architecture.docx](file:///c:/Projects/cde/presentation/Optergy_P864_Brick_CDE_Architecture.docx)**
+
+![CDE Smart Building Vertical — Optergy P864 BACnet to Brick Ontology & Medallion Lakehouse Pipeline](presentation/Smart%20Building%20Data%20Pipeline%20Infographic.png)
 
 * **Brick Ontology & Knowledge Graph (`ontology` & `kg`):** SHACL-validated Brick Schema v1.4 models (`building/ontology/building_schema.ttl` for `SCH042` Power + `building/ontology/optergy_bacnet.ttl` for MITEC Optergy P864's 12 BACnet sensors) synced via SPARQL into PostgreSQL `ontology.brick_entity_mapping` (13 sensors), `kg.nodes` (30 nodes), `kg.edges` (48 edges), and MinIO `s3://lake-curated/building/dim_brick_entities.parquet`.
 * **Kong Gateway Service:** `cde-building-power-service` (`X-API-Key: cde-building-power-key-2026`, `600 req/min`, raw-body passthrough for Standard Webhooks HMAC-SHA256) proxying `/v1/power-events`, `/v1/sensors`, `/v1/datamart/*`, `/v1/kg/*`, and `/v1/etl/*` to `cde-building-api:8095`.
@@ -220,6 +164,8 @@ The CDE platform implements a **3-Tier Medallion Data Lakehouse** plus **Semanti
 ## 6. `dat-shift AI` — Cognitive-Predictive AI & Intelligent Work Orders Roadmap
 
 Full specification & 4-phase implementation plan: **[docs/predictive + cognitive.md](file:///c:/Projects/cde/docs/predictive%20+%20cognitive.md)**
+
+![dat-shift AI Roadmap Infographic](presentation/6.%20dat-shift%20AI%20Roadmap%20Infographic.png)
 
 1. **Phase 1 — Agentic Onboarding & Asset Topology (`Understand & Curate`):**
    * Standard Brick/Haystack point mapping, Parent-Child dependency graph (`silver.dim_asset_profile`, e.g., `PoE Switch` $\rightarrow$ `CCTV Cameras`), interactive SVG floor-plan & schematic drawings (`silver.dim_working_drawings`), spare-parts readiness (`mart_security.dm_spare_parts_readiness`), and RBAC secret masking (`••••••••`) with reveal audit logging (`mart_security.audit_secret_access_log`).
