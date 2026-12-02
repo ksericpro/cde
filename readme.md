@@ -178,10 +178,9 @@ Full specification & 4-phase implementation plan: **[docs/predictive + cognitive
 
 ---
 
-## 7. Outstanding Future Roadmap
+## 7. Unified CDE Master Portal & Logto SSO (`portal/`)
 
-### 7.1 Unified CDE / `dat-shift AI` Master Portal & Service Launchpad ("Single Pane of Glass")
-Implemented in **[`portal/`](file:///c:/Projects/cde/portal/readme.md)** (`cde-portal` on `http://localhost:8888`) to consolidate all CDE subsystems (`:8002`, `:5678`, `:8090`, `:8089`, `:9001`, `:3000`, `:5601`) into one entry point:
+Implemented in **[`portal/`](file:///c:/Projects/cde/portal/readme.md)** (`cde-portal` on `http://localhost:8888`) to consolidate all CDE subsystems (`:8002`, `:5678`, `:8090`, `:8089`, `:9001`, `:3000`, `:5601`) into a single pane of glass:
 
 * **1. Centralized Service Launchpad & Navigation Shell *(Implemented)*:**
   * Single landing dashboard linking (and optionally embedding via multi-tab Workspace iframes) every CDE sub-service:
@@ -197,3 +196,11 @@ Implemented in **[`portal/`](file:///c:/Projects/cde/portal/readme.md)** (`cde-p
   * Automatically detects and toggles service links between local (`localhost:<port>`), LAN (`<LAN_IP>:<port>`), and public Cloudflare Tunnel URLs (`https://isems-office-cde*.somesolutions.xyz`).
 * **4. Unified SSO & Role-Based Access Control (RBAC) via Logto (OIDC / OAuth 2.0) *(Implemented & Active in `portal/`)*:**
   * Self-hosted **Logto** (`cde-logto` on `:3001` OIDC / `:3002` Admin Console + `cde-logto-db` PostgreSQL) deployed alongside the **Go 1.23** `cde-portal` backend with active OIDC Authorization Code + PKCE (`S256`) login (`/login`, `/auth/login`, `/auth/callback`, `/auth/logout`), provisioned `CDE Master Portal` app, 5 RBAC roles (`ADMIN`, `SENIOR_ENGINEER`, `OPERATOR`, `FIELD_RESPONDER`, `EXTERNAL_PARTNER`), and default portal admin user (`admin` / `CdeAdmin!2026`). Full guide in [portal/readme.md](file:///c:/Projects/cde/portal/readme.md).
+
+---
+
+## 8. Next-Stage Roadmap
+
+1. **Master Portal Integration for Smart Building Vertical:** Add `cde-building-api` (`:8095/docs`) and the `cde-smart-building-datamart` Grafana link + live `/health` probe into `portal/`.
+2. **Smart Building Multi-Discipline Expansion:** Onboard additional BMS disciplines (HVAC chillers/AHUs, Water meters, Lighting panels) as new Brick `.ttl` models under `building/ontology/` feeding `smart_building.*`.
+3. **Cross-Vertical Fault Correlation & `dat-shift AI`:** Connect `smart_building` (Power/BMS) and `mart_security` (CCTV/Access) via `kg.edges` (`FEEDS` topology) for automated root-cause correlation, predictive risk scoring, Spatial RAG assistant, and 8-Part Intelligent Work Orders (`/responder` PWA).
