@@ -112,6 +112,9 @@ POINT_TYPES = {
     "Water_Alarm",
     "Leak_Alarm",
     "Fire_Alarm",
+    "Emergency_Alarm",
+    "Emergency_Push_Button_Status",
+    "Lockout_Status",
 }
 
 

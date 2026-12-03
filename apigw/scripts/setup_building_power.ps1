@@ -59,7 +59,8 @@ $routes = @(
     @{ name = "building-sensors-route";      paths = @("/v1/sensors");      methods = @("GET", "OPTIONS") },
     @{ name = "building-datamart-route";     paths = @("/v1/datamart");     methods = @("GET", "OPTIONS") },
     @{ name = "building-kg-route";           paths = @("/v1/kg");           methods = @("GET", "OPTIONS") },
-    @{ name = "building-etl-route";          paths = @("/v1/etl");          methods = @("POST", "OPTIONS") }
+    @{ name = "building-etl-route";          paths = @("/v1/etl");          methods = @("POST", "OPTIONS") },
+    @{ name = "building-proscalar-route";    paths = @("/v1/proscalar");    methods = @("POST", "GET", "OPTIONS") }
 )
 
 foreach ($r in $routes) {

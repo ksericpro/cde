@@ -419,7 +419,7 @@ def test_sample_artifacts_and_postman_collection_integrity() -> None:
     env_local = json.loads((BASE_DIR / "postman" / "CDE_Local.postman_environment.json").read_text(encoding="utf-8"))
     env_kong = json.loads((BASE_DIR / "postman" / "CDE_Kong_Gateway.postman_environment.json").read_text(encoding="utf-8"))
     assert coll["info"]["schema"].endswith("/v2.1.0/collection.json")
-    assert len(coll["item"]) == 14
+    assert len(coll["item"]) == 19
     power_post_items = [
         i
         for i in coll["item"]
@@ -503,9 +503,9 @@ async def test_optergy_p864_brick_ontology_kg_and_smart_building_etl(tmp_path: P
     report = validate_brick_ttl(optergy_ttl)
     assert report.valid, f"Optergy Brick validation failed: {report.shacl_report_text} / {report.brickschema_report_text}"
 
-    # Multi-ontology directory sync loads SCH042 (1) + OPTERGY-SDC (12) = 13 sensors
+    # Multi-ontology directory sync loads SCH042 Power (1) + OPTERGY-SDC (12) + Proscalar (6) = 19 sensors
     all_mappings = extract_brick_mappings(BASE_DIR / "ontology")
-    assert len(all_mappings) == 13
+    assert len(all_mappings) == 19
     optergy_mappings = [m for m in all_mappings if m["school_id"] == "OPTERGY-SDC"]
     assert len(optergy_mappings) == 12
 
@@ -621,7 +621,7 @@ def test_grafana_smart_building_dashboard_json_integrity() -> None:
     dash = json.loads(dash_path.read_text(encoding="utf-8"))
     assert dash["uid"] == "cde-smart-building-datamart"
     data_panels = [p for p in dash["panels"] if p["type"] != "row"]
-    assert len(data_panels) == 14
+    assert len(data_panels) == 16
     sql_blobs = []
     for p in data_panels:
         assert p["datasource"]["uid"] == "CDESecurityDataMart"
@@ -638,5 +638,132 @@ def test_grafana_smart_building_dashboard_json_integrity() -> None:
         "silver.fact_power_events",
         "smart_building.gold_building_telemetry_rollups",
         "smart_building.gold_bacnet_telemetry_rollups",
+        "smart_building.gold_proscalar_telemetry_rollups",
+        "smart_building.gold_cross_vertical_correlations",
     ):
         assert required_table in combined_sql
+
+
+async def test_phase4_proscalar_brick_and_cross_vertical_correlation(tmp_path: Path) -> None:
+    proscalar_ttl = BASE_DIR / "ontology" / "proscalar_access_fire.ttl"
+    report = validate_brick_ttl(proscalar_ttl)
+    assert report.valid, f"Proscalar Brick validation failed: {report.shacl_report_text} / {report.brickschema_report_text}"
+
+    cfg = Settings(
+        storage_backend="memory",
+        webhook_secret=TEST_SECRET,
+        redis_enabled=False,
+        minio_enabled=False,
+        mqtt_enabled=False,
+        local_lake_dir=str(tmp_path / ".lake"),
+        ontology_ttl_path=str(BASE_DIR / "ontology"),
+    )
+    store = MemoryStore(ttl_path=BASE_DIR / "ontology")
+    app = create_app(settings=cfg, store=store)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Verify cross-vertical multi-hop KG traversal (DB-2A -> Proscalar controllers -> CV485 reader)
+        impact = await client.get("/v1/kg/assets/urn:brick:site:SCH042:equip:DB-2A/impact")
+        assert impact.status_code == 200
+        impact_labels = {a["label"]: a["hop"] for a in impact.json()["impacted_assets"]}
+        assert impact_labels["UPS-2A"] == 1
+        assert impact_labels["OT-CTR-MAIN GATE"] == 1
+        assert impact_labels["OT-CTR-DOOR 1"] == 1
+        assert impact_labels["CV485 (Controller 178)"] == 2
+
+        root_cause = await client.get("/v1/kg/assets/urn:brick:site:SCH042:equip:PROSCALAR-178-CV485/root-cause")
+        assert root_cause.status_code == 200
+        upstream_labels = {a["label"]: a["hop"] for a in root_cause.json()["upstream_assets"]}
+        assert upstream_labels["OT-CTR-MAIN GATE"] == 1
+        assert upstream_labels["DB-2A"] == 2
+        assert upstream_labels["MSB-A"] == 3
+
+        # 2. Ingest Building POWER_LOSS on DB-2A at 06:30:00Z
+        ev_loss = _make_power_event(
+            event_id="evt-p4-loss-01",
+            event_time="2026-11-30T06:30:00Z",
+            power_status="OFF",
+            alert_type="POWER_LOSS",
+            voltage_v=0.0,
+        )
+        assert (await _post_signed(client, ev_loss)).status_code == 200
+
+        # 3. Ingest native Proscalar code 1000 (AC Power Failure) 12s later on OT-CTR-MAIN GATE (hop 1)
+        p_1000 = {
+            "type": "event.publish",
+            "timestamp": "2026-11-30T06:30:15Z",
+            "data": {
+                "id": "proscalar-1000-01",
+                "eventTimestamp": "2026-11-30T06:30:12Z",
+                "eventCode": "1000",
+                "eventSourceName": "OT-CTR-MAIN GATE",
+                "eventPointName": "Main Enclosure Power",
+                "message": "Controller AC Power Failure ACTIVE.",
+            },
+        }
+        r1 = await client.post("/v1/proscalar/events", json=p_1000)
+        assert r1.status_code == 200
+        b1 = r1.json()
+        assert b1["status"] == "accepted"
+        assert b1["brick_context"]["equipment_class"] == "brick:Access_Control_Equipment"
+        assert b1["brick_context"]["point_class"] == "brick:Power_Alarm"
+        assert b1["correlations_detected"] == 1
+        assert b1["root_cause_correlations"][0]["confidence"] == "HIGH"
+        assert b1["root_cause_correlations"][0]["hop_distance"] == 1
+
+        # 4. Duplicate Proscalar event returns 200 deduplicated
+        r1_dup = await client.post("/v1/proscalar/events", json=p_1000)
+        assert r1_dup.status_code == 200
+        assert r1_dup.json()["deduplicated"] is True
+
+        # 5. Ingest native Proscalar code 4001 (Reader Tamper on CV485, hop 2) + code 12008 (Fire Group)
+        p_4001 = {
+            "type": "event.publish",
+            "timestamp": "2026-11-30T06:30:20Z",
+            "data": {
+                "id": "proscalar-4001-01",
+                "eventTimestamp": "2026-11-30T06:30:18Z",
+                "eventCode": "4001",
+                "eventSourceName": "178",
+                "eventPointName": "CV485",
+                "message": "Logical Reader Tamper ACTIVE.",
+            },
+        }
+        r2 = await client.post("/v1/proscalar/events", json=p_4001)
+        assert r2.status_code == 200
+        assert r2.json()["brick_context"]["equipment_class"] == "brick:Access_Reader"
+        assert r2.json()["root_cause_correlations"][0]["hop_distance"] == 2
+        assert r2.json()["root_cause_correlations"][0]["confidence"] == "HIGH"
+
+        p_fire = {
+            "type": "alarm.publish",
+            "timestamp": "2026-11-30T06:32:00Z",
+            "data": {
+                "alarmGroupId": "proscalar-fire-01",
+                "groupEventCode": "12008",
+                "name": "FIRE SIGNAL ALARM GROUP",
+                "msg": "Alarm Monitoring Group Alarm. Alarm Zone OT-OPEN AREA",
+                "eventSourceName": "OT-CTR-DOOR 1",
+                "eventTimestamp": "2026-11-30T06:31:58Z",
+            },
+        }
+        r3 = await client.post("/v1/proscalar/events", json=p_fire)
+        assert r3.status_code == 200
+        assert r3.json()["brick_context"]["equipment_class"] == "brick:Fire_Alarm_Control_Panel"
+        assert r3.json()["brick_context"]["point_class"] == "brick:Fire_Alarm"
+
+        # 6. Query Cross-Vertical KG Correlations endpoint
+        corr_resp = await client.get("/v1/kg/correlations?confidence=HIGH")
+        assert corr_resp.status_code == 200
+        assert corr_resp.json()["count"] == 2
+
+        # 7. Query Proscalar Brick Gold Datamart summary
+        summary = await client.get("/v1/datamart/proscalar/SCH042/summary?granularity=HOURLY")
+        assert summary.status_code == 200
+        s_body = summary.json()
+        assert s_body["point_count"] == 3
+        by_pt = {p["sensor_id"]: p for p in s_body["metrics_by_point"]}
+        assert by_pt["Main Enclosure Power"]["power_fail_count"] == 1
+        assert by_pt["CV485"]["tamper_count"] == 1
+        assert by_pt["FIRE SIGNAL ALARM GROUP"]["fire_alarm_count"] == 1

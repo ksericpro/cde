@@ -1,0 +1,158 @@
+@prefix brick: <https://brickschema.org/schema/Brick#> .
+@prefix ref:   <https://brickschema.org/schema/Brick/ref#> .
+@prefix cde:   <https://cde.somesolutions.xyz/schema/building#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl:   <http://www.w3.org/2002/07/owl#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+
+# =============================================================================
+# CDE Building Vertical (Phase 4) — Proscalar Access Control & Fire Brick Model
+#
+# Zero changes to existing Proscalar Kong WAF -> n8n -> iMOPS -> mart_security.*
+# Connects Proscalar Access Controllers, Card Readers, Doors, Emergency Release,
+# Panic Zones, and Fire Alarm Groups into Brick v1.4 & CDE Knowledge Graph (kg),
+# with cross-vertical `brick:feeds` edges from Breaker Panel DB-2A for root-cause
+# fault correlation (e.g. DB-2A POWER_LOSS -> Proscalar 1000 AC Power Fail).
+# =============================================================================
+
+<urn:brick:ontology:cde:PROSCALAR> a owl:Ontology ;
+    rdfs:label "CDE Proscalar Access Control & Fire Safety Brick Model" ;
+    owl:versionInfo "1.4.0" .
+
+# -----------------------------------------------------------------------------
+# 1. Spatial Extension on SCH042 Block A (Level 1 Main Entrance & Security Room)
+# -----------------------------------------------------------------------------
+
+<urn:brick:site:SCH042> a brick:Site ;
+    rdfs:label "SCH042" ;
+    cde:schoolId "SCH042" ;
+    brick:hasPart <urn:brick:site:SCH042:building:Block_A> .
+
+<urn:brick:site:SCH042:building:Block_A> a brick:Building ;
+    rdfs:label "Block A" ;
+    cde:buildingId "Block_A" ;
+    brick:hasPart <urn:brick:site:SCH042:floor:Level_1> .
+
+<urn:brick:site:SCH042:floor:Level_1> a brick:Floor ;
+    rdfs:label "Level 1" ;
+    cde:level "1" ;
+    brick:hasPart <urn:brick:site:SCH042:room:Main_Gate_Lobby_1-01>,
+                  <urn:brick:site:SCH042:room:Security_Room_1-02> .
+
+<urn:brick:site:SCH042:room:Main_Gate_Lobby_1-01> a brick:Room ;
+    rdfs:label "Main Gate Lobby 1-01" ;
+    cde:roomId "Main_Gate_Lobby_1-01" .
+
+<urn:brick:site:SCH042:room:Security_Room_1-02> a brick:Room ;
+    rdfs:label "Security & Fire Control Room 1-02" ;
+    cde:roomId "Security_Room_1-02" .
+
+# -----------------------------------------------------------------------------
+# 2. Cross-Vertical Power-to-Security Topology (DB-2A FEEDS Proscalar Assets)
+# -----------------------------------------------------------------------------
+
+<urn:brick:site:SCH042:equip:DB-2A>
+    brick:feeds <urn:brick:site:SCH042:equip:OT-CTR-MAIN_GATE>,
+                <urn:brick:site:SCH042:equip:OT-CTR-DOOR_1> .
+
+<urn:brick:site:SCH042:equip:OT-CTR-MAIN_GATE> a brick:Access_Control_Equipment ;
+    rdfs:label "OT-CTR-MAIN GATE" ;
+    brick:hasLocation <urn:brick:site:SCH042:room:Main_Gate_Lobby_1-01> ;
+    brick:feeds <urn:brick:site:SCH042:equip:PROSCALAR-178-CV485> .
+
+<urn:brick:site:SCH042:equip:PROSCALAR-178-CV485> a brick:Access_Reader ;
+    rdfs:label "CV485 (Controller 178)" ;
+    brick:hasLocation <urn:brick:site:SCH042:room:Main_Gate_Lobby_1-01> .
+
+<urn:brick:site:SCH042:equip:OT-CTR-DOOR_1> a brick:Fire_Alarm_Control_Panel ;
+    rdfs:label "OT-CTR-DOOR 1" ;
+    brick:hasLocation <urn:brick:site:SCH042:room:Security_Room_1-02> .
+
+# -----------------------------------------------------------------------------
+# 3. Proscalar Disjoint Monitoring Points (bound via ref:TimeseriesReference)
+#    External IDs match Proscalar eventPointName / alarm group identifiers
+# -----------------------------------------------------------------------------
+
+# 3a. Door Forced / Held Open Alarm (codes 5001, 5002)
+<urn:brick:site:SCH042:point:OT-MAIN_GATE_Door_Alarm> a brick:Alarm ;
+    rdfs:label "OT-MAIN GATE Door Access Alarm (5001/5002)" ;
+    brick:isPointOf <urn:brick:site:SCH042:equip:OT-CTR-MAIN_GATE> ;
+    cde:subsystem "proscalar_access" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "OT-MAIN GATE" ;
+        cde:fieldName "eventCode"
+    ] .
+
+# 3b. Door Lock / Open Status (TPI poll + codes 5000, 5003, 5018)
+<urn:brick:site:SCH042:point:OT-MAIN_GATE_Door_Status> a brick:Status ;
+    rdfs:label "OT-MAIN GATE Door Status (locked/open/forced)" ;
+    brick:isPointOf <urn:brick:site:SCH042:equip:OT-CTR-MAIN_GATE> ;
+    cde:subsystem "proscalar_access" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "OT-MAIN GATE" ;
+        cde:fieldName "doorStatus"
+    ] .
+
+# 3c. Controller AC Power Failure Alarm (code 1000) — key cross-vertical correlation point!
+<urn:brick:site:SCH042:point:MAIN_ENCLOSURE_POWER_Alarm> a brick:Power_Alarm ;
+    rdfs:label "Main Enclosure AC Power Failure Alarm (1000)" ;
+    brick:isPointOf <urn:brick:site:SCH042:equip:OT-CTR-MAIN_GATE> ;
+    cde:subsystem "proscalar_access" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "Main Enclosure Power" ;
+        cde:fieldName "eventCode"
+    ] .
+
+# 3d. Emergency Door Release Button (code 5014)
+<urn:brick:site:SCH042:point:EMERGENCY_DOOR_RELEASE_Alarm> a brick:Emergency_Alarm ;
+    rdfs:label "Emergency Door Release Button Alarm (5014)" ;
+    brick:isPointOf <urn:brick:site:SCH042:equip:OT-CTR-MAIN_GATE> ;
+    cde:subsystem "proscalar_safety" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "EMERGENCY DOOR RELEASE BUTTON" ;
+        cde:fieldName "eventCode"
+    ] .
+
+# 3e. Card Reader Tamper Alarm (codes 4001 Active / 4000 Idle)
+<urn:brick:site:SCH042:point:CV485_Reader_Tamper_Alarm> a brick:Alarm ;
+    rdfs:label "CV485 Logical Reader Tamper Alarm (4001/4000)" ;
+    brick:isPointOf <urn:brick:site:SCH042:equip:PROSCALAR-178-CV485> ;
+    cde:subsystem "proscalar_access" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "CV485" ;
+        cde:fieldName "eventCode"
+    ] .
+
+# 3f. Fire Signal Alarm Group (codes 12008 / 12000)
+<urn:brick:site:SCH042:point:FIRE_SIGNAL_ALARM_GROUP> a brick:Fire_Alarm ;
+    rdfs:label "FIRE SIGNAL ALARM GROUP (12008/12000)" ;
+    brick:isPointOf <urn:brick:site:SCH042:equip:OT-CTR-DOOR_1> ;
+    cde:subsystem "proscalar_fire" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "FIRE SIGNAL ALARM GROUP" ;
+        cde:fieldName "groupEventCode"
+    ] .
+
+# 3g. Panic Alarm Zone (TPI alarm-groups zoneType=PANIC)
+<urn:brick:site:SCH042:point:PANIC_ALARM_ZONE> a brick:Emergency_Alarm ;
+    rdfs:label "Proscalar Panic Alarm Zone (TPI PANIC)" ;
+    brick:isPointOf <urn:brick:site:SCH042:equip:OT-CTR-DOOR_1> ;
+    cde:subsystem "proscalar_safety" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "PANIC ALARM ZONE" ;
+        cde:fieldName "alarmRaised"
+    ] .

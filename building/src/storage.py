@@ -72,6 +72,18 @@ class BronzeLakeWriter:
             content_type="application/gzip",
         )
 
+    def write_proscalar_raw_event(self, raw_payload: dict[str, Any], event_time: datetime, event_id: str) -> str:
+        dt_part = event_time.astimezone(timezone.utc).strftime("%Y-%m-%d")
+        safe_id = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in event_id)
+        key = f"building/proscalar/dt={dt_part}/{safe_id}.json.gz"
+        compressed = gzip.compress(json.dumps(raw_payload, separators=(",", ":")).encode("utf-8"))
+        return self.lake.put_bytes(
+            self.settings.minio_bucket_raw,
+            key,
+            compressed,
+            content_type="application/gzip",
+        )
+
 
 class MemoryStore:
     """In-memory implementation of ontology, kg, raw, silver, and smart_building tables."""
@@ -87,6 +99,10 @@ class MemoryStore:
         self.gold_rollups: dict[tuple[Any, ...], dict[str, Any]] = {}
         self.bacnet_readings: list[dict[str, Any]] = []
         self.bacnet_gold_rollups: dict[tuple[Any, ...], dict[str, Any]] = {}
+        self.proscalar_raw: dict[str, dict[str, Any]] = {}
+        self.proscalar_silver: list[dict[str, Any]] = []
+        self.proscalar_gold: dict[tuple[Any, ...], dict[str, Any]] = {}
+        self.correlations: dict[str, dict[str, Any]] = {}
 
         if ttl_path and ttl_path.exists():
             self.seed_from_ttl(ttl_path)
@@ -270,6 +286,82 @@ class MemoryStore:
         ]
         filtered.sort(key=lambda r: (_iso_utc(_parse_dt(r["time_bucket"])), r["sensor_id"]), reverse=True)
         return filtered
+
+    def list_all_mappings(self) -> list[dict[str, Any]]:
+        return list(self.mappings.values())
+
+    def insert_proscalar_raw(self, record: dict[str, Any]) -> bool:
+        eid = str(record["event_id"])
+        if eid in self.proscalar_raw:
+            return False
+        self.proscalar_raw[eid] = record
+        return True
+
+    def insert_proscalar_silver(self, record: dict[str, Any]) -> None:
+        for existing in self.proscalar_silver:
+            if existing["event_id"] == record["event_id"]:
+                return
+        self.proscalar_silver.append(record)
+
+    def refresh_proscalar_and_correlations(self, window_seconds: int = 900) -> dict[str, int]:
+        from etl.proscalar_to_smart_building import (
+            compute_proscalar_gold_rollups,
+            correlate_cross_vertical_faults,
+        )
+
+        gold = compute_proscalar_gold_rollups(self.proscalar_silver)
+        for r in gold:
+            key = (
+                r["school_id"],
+                r["brick_point_uri"],
+                r["sensor_id"],
+                _iso_utc(_parse_dt(r["time_bucket"])),
+                r["granularity"],
+            )
+            self.proscalar_gold[key] = r
+
+        corrs = correlate_cross_vertical_faults(
+            power_events=self.silver_events,
+            proscalar_events=self.proscalar_silver,
+            kg_edges=self.kg_edges,
+            kg_nodes=self.kg_nodes,
+            window_seconds=window_seconds,
+        )
+        for c in corrs:
+            self.correlations[c["correlation_id"]] = c
+        return {"gold_rollups_written": len(gold), "correlations_detected": len(corrs)}
+
+    def query_proscalar_gold_rollups(
+        self,
+        *,
+        school_id: str | None = None,
+        granularity: str = "HOURLY",
+    ) -> list[dict[str, Any]]:
+        rows = list(self.proscalar_gold.values())
+        if not rows and self.proscalar_silver:
+            self.refresh_proscalar_and_correlations()
+            rows = list(self.proscalar_gold.values())
+        filtered = [
+            r
+            for r in rows
+            if r["granularity"] == granularity and (not school_id or r["school_id"] == school_id)
+        ]
+        filtered.sort(key=lambda r: (_iso_utc(_parse_dt(r["time_bucket"])), r["sensor_id"]), reverse=True)
+        return filtered
+
+    def query_cross_vertical_correlations(
+        self,
+        *,
+        confidence: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        if not self.correlations and self.proscalar_silver and self.silver_events:
+            self.refresh_proscalar_and_correlations()
+        rows = list(self.correlations.values())
+        if confidence:
+            rows = [r for r in rows if str(r["confidence"]).upper() == confidence.upper()]
+        rows.sort(key=lambda r: (r["root_cause_time"], -r["hop_distance"]), reverse=True)
+        return rows[:limit]
 
     def traverse_kg(
         self,
@@ -574,6 +666,114 @@ class PostgresStore:
             FROM smart_building.gold_bacnet_telemetry_rollups
             WHERE {' AND '.join(clauses)}
             ORDER BY time_bucket DESC, sensor_id ASC
+        """
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            return list(cur.fetchall())
+
+    def list_all_mappings(self) -> list[dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM ontology.brick_entity_mapping WHERE is_active = TRUE")
+            return list(cur.fetchall())
+
+    def insert_proscalar_raw(self, record: dict[str, Any]) -> bool:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO raw.proscalar_events (
+                    event_id, webhook_type, event_code, event_source_name, event_point_name,
+                    event_time, s3_object_key, raw_payload, is_quarantined, quarantine_reason
+                ) VALUES (
+                    %(event_id)s, %(webhook_type)s, %(event_code)s, %(event_source_name)s, %(event_point_name)s,
+                    %(event_time)s, %(s3_object_key)s, %(raw_payload)s::jsonb, %(is_quarantined)s, %(quarantine_reason)s
+                )
+                ON CONFLICT (event_id) DO NOTHING
+                RETURNING raw_id
+                """,
+                {**record, "raw_payload": json.dumps(record["raw_payload"])},
+            )
+            inserted = cur.fetchone() is not None
+            conn.commit()
+            return inserted
+
+    def insert_proscalar_silver(self, record: dict[str, Any]) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO silver.fact_proscalar_events (
+                    event_id, school_id, sensor_id, event_source_name, event_code,
+                    event_category, severity, state, message, event_time,
+                    building_id, building_name, level, room_name, equipment_name,
+                    brick_building_uri, brick_room_uri, brick_equipment_uri, brick_equipment_class,
+                    brick_point_uri, brick_point_class, subsystem
+                ) VALUES (
+                    %(event_id)s, %(school_id)s, %(sensor_id)s, %(event_source_name)s, %(event_code)s,
+                    %(event_category)s, %(severity)s, %(state)s, %(message)s, %(event_time)s,
+                    %(building_id)s, %(building_name)s, %(level)s, %(room_name)s, %(equipment_name)s,
+                    %(brick_building_uri)s, %(brick_room_uri)s, %(brick_equipment_uri)s, %(brick_equipment_class)s,
+                    %(brick_point_uri)s, %(brick_point_class)s, %(subsystem)s
+                )
+                ON CONFLICT (event_id) DO NOTHING
+                """,
+                record,
+            )
+            conn.commit()
+
+    def refresh_proscalar_and_correlations(
+        self,
+        *,
+        lake: Any | None = None,
+        bucket_publish: str = "lake-publish",
+        window_seconds: int = 900,
+    ) -> dict[str, Any]:
+        from etl.proscalar_to_smart_building import sync_proscalar_and_correlations_postgres
+
+        return sync_proscalar_and_correlations_postgres(
+            database_url=self.database_url,
+            lake=lake,
+            bucket_publish=bucket_publish,
+            window_seconds=window_seconds,
+        )
+
+    def query_proscalar_gold_rollups(
+        self,
+        *,
+        school_id: str | None = None,
+        granularity: str = "HOURLY",
+    ) -> list[dict[str, Any]]:
+        clauses = ["granularity = %s"]
+        params: list[Any] = [granularity]
+        if school_id:
+            clauses.append("school_id = %s")
+            params.append(school_id)
+        sql = f"""
+            SELECT *
+            FROM smart_building.gold_proscalar_telemetry_rollups
+            WHERE {' AND '.join(clauses)}
+            ORDER BY time_bucket DESC, sensor_id ASC
+        """
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            return list(cur.fetchall())
+
+    def query_cross_vertical_correlations(
+        self,
+        *,
+        confidence: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        clauses = ["1=1"]
+        params: list[Any] = []
+        if confidence:
+            clauses.append("confidence = %s")
+            params.append(confidence.upper())
+        params.append(limit)
+        sql = f"""
+            SELECT *
+            FROM smart_building.gold_cross_vertical_correlations
+            WHERE {' AND '.join(clauses)}
+            ORDER BY root_cause_time DESC, hop_distance ASC
+            LIMIT %s
         """
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(sql, params)

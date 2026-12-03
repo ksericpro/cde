@@ -608,16 +608,121 @@
       ],
       "title": "Knowledge Graph Topology & Dependencies (kg.nodes & kg.edges)",
       "type": "table"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 37 },
+      "id": 103,
+      "panels": [],
+      "title": "Phase 4: Proscalar Access & Fire (Brick) + Cross-Vertical Root-Cause Correlations",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Confidence" },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "HIGH": { "color": "red", "index": 0, "text": "HIGH" },
+                      "LOW": { "color": "blue", "index": 2, "text": "LOW" },
+                      "MEDIUM": { "color": "orange", "index": 1, "text": "MEDIUM" }
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              { "id": "custom.cellOptions", "value": { "mode": "basic", "type": "color-background" } }
+            ]
+          }
+        ]
+      },
+      "gridPos": { "h": 8, "w": 13, "x": 0, "y": 38 },
+      "id": 15,
+      "options": {
+        "cellHeight": "sm",
+        "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT confidence AS \"Confidence\", root_cause_asset_label AS \"Root Cause Asset\", root_cause_alert_type AS \"Root Alert\", symptom_asset_label AS \"Symptom Asset\", symptom_event_code AS \"Proscalar Code\", hop_distance AS \"Hops\", time_delta_seconds AS \"Delta (s)\", kg_path::text AS \"KG FEEDS Path\", explanation AS \"Diagnosis\" FROM smart_building.gold_cross_vertical_correlations ORDER BY root_cause_time DESC, hop_distance ASC LIMIT 30;",
+          "refId": "A"
+        }
+      ],
+      "title": "Cross-Vertical Root-Cause Correlations (Building Power -> Proscalar Security)",
+      "type": "table"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Severity" },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "critical": { "color": "red", "index": 0, "text": "CRITICAL" },
+                      "high": { "color": "orange", "index": 1, "text": "HIGH" },
+                      "info": { "color": "green", "index": 3, "text": "INFO" },
+                      "medium": { "color": "yellow", "index": 2, "text": "MEDIUM" }
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              { "id": "custom.cellOptions", "value": { "mode": "basic", "type": "color-background" } }
+            ]
+          }
+        ]
+      },
+      "gridPos": { "h": 8, "w": 11, "x": 13, "y": 38 },
+      "id": 16,
+      "options": {
+        "cellHeight": "sm",
+        "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT time_bucket AS \"Time Bucket (UTC)\", granularity AS \"Granularity\", sensor_id AS \"Proscalar Point\", equipment_name AS \"Controller\", brick_equipment_class AS \"Equip Class\", brick_point_class AS \"Point Class\", total_events AS \"Events\", power_fail_count AS \"Power Fail\", tamper_count AS \"Tamper\", fire_alarm_count AS \"Fire\", door_forced_count AS \"Door Forced\", latest_event_code AS \"Last Code\", latest_severity AS \"Severity\" FROM smart_building.gold_proscalar_telemetry_rollups ORDER BY time_bucket DESC, granularity ASC, sensor_id ASC LIMIT 40;",
+          "refId": "A"
+        }
+      ],
+      "title": "Proscalar Access & Fire Brick Gold Rollups (smart_building.gold_proscalar_telemetry_rollups)",
+      "type": "table"
     }
   ],
   "refresh": "30s",
   "schemaVersion": 39,
-  "tags": ["cde", "smart-building", "brick-ontology", "knowledge-graph", "optergy", "bacnet", "datamart"],
+  "tags": ["cde", "smart-building", "brick-ontology", "knowledge-graph", "optergy", "bacnet", "proscalar", "datamart"],
   "templating": { "list": [] },
   "time": { "from": "now-30d", "to": "now" },
   "timepicker": {},
   "timezone": "browser",
-  "title": "CDE Smart Building Data Mart (Brick Ontology, Power & Optergy BACnet)",
+  "title": "CDE Smart Building Data Mart (Brick, Power, Optergy BACnet & Proscalar)",
   "uid": "cde-smart-building-datamart",
   "version": 1,
   "weekStart": ""

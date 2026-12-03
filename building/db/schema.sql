@@ -318,3 +318,112 @@ CREATE INDEX IF NOT EXISTS idx_gold_bacnet_rollups_summary
 
 CREATE INDEX IF NOT EXISTS idx_gold_bacnet_rollups_point_class
     ON smart_building.gold_bacnet_telemetry_rollups (brick_point_class, time_bucket DESC);
+
+-- =============================================================================
+-- 7. PHASE 4: PROSCALAR ACCESS CONTROL & FIRE (RAW, SILVER, GOLD)
+--    + CROSS-VERTICAL ROOT-CAUSE CORRELATIONS (Building Power -> Security)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS raw.proscalar_events (
+    raw_id            BIGSERIAL    PRIMARY KEY,
+    event_id          VARCHAR(128) NOT NULL UNIQUE,
+    webhook_type      VARCHAR(64)  NOT NULL DEFAULT 'event.publish',
+    event_code        VARCHAR(32)  NOT NULL,
+    event_source_name VARCHAR(160),
+    event_point_name  VARCHAR(160),
+    event_time        TIMESTAMPTZ  NOT NULL,
+    received_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    s3_object_key     TEXT,
+    raw_payload       JSONB        NOT NULL,
+    is_quarantined    BOOLEAN      NOT NULL DEFAULT FALSE,
+    quarantine_reason TEXT
+);
+
+CREATE TABLE IF NOT EXISTS silver.fact_proscalar_events (
+    event_pk              BIGSERIAL    PRIMARY KEY,
+    event_id              VARCHAR(128) NOT NULL UNIQUE,
+    school_id             VARCHAR(64)  NOT NULL,
+    sensor_id             VARCHAR(160) NOT NULL,
+    event_source_name     VARCHAR(160),
+    event_code            VARCHAR(32)  NOT NULL,
+    event_category        VARCHAR(32)  NOT NULL,
+    severity              VARCHAR(16)  NOT NULL DEFAULT 'high',
+    state                 VARCHAR(24)  NOT NULL DEFAULT 'ACTIVE',
+    message               TEXT,
+    event_time            TIMESTAMPTZ  NOT NULL,
+    received_at           TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    building_id           VARCHAR(128),
+    building_name         VARCHAR(160),
+    level                 VARCHAR(32),
+    room_name             VARCHAR(160),
+    equipment_name        VARCHAR(160),
+    brick_building_uri    TEXT,
+    brick_room_uri        TEXT,
+    brick_equipment_uri   TEXT,
+    brick_equipment_class VARCHAR(128),
+    brick_point_uri       TEXT,
+    brick_point_class     VARCHAR(128),
+    subsystem             VARCHAR(64)
+);
+
+CREATE INDEX IF NOT EXISTS idx_silver_proscalar_time
+    ON silver.fact_proscalar_events (school_id, event_time DESC);
+
+CREATE INDEX IF NOT EXISTS idx_silver_proscalar_equip
+    ON silver.fact_proscalar_events (brick_equipment_uri, event_time DESC);
+
+CREATE TABLE IF NOT EXISTS smart_building.gold_proscalar_telemetry_rollups (
+    school_id               VARCHAR(64)  NOT NULL,
+    building_name           VARCHAR(160) NOT NULL,
+    brick_building_uri      TEXT         NOT NULL,
+    level                   VARCHAR(32)  NOT NULL,
+    room_name               VARCHAR(160) NOT NULL,
+    brick_room_uri          TEXT         NOT NULL,
+    equipment_name          VARCHAR(160) NOT NULL,
+    brick_equipment_uri     TEXT         NOT NULL,
+    brick_equipment_class   VARCHAR(128) NOT NULL,
+    brick_point_uri         TEXT         NOT NULL,
+    brick_point_class       VARCHAR(128) NOT NULL,
+    subsystem               VARCHAR(64)  NOT NULL,
+    sensor_id               VARCHAR(160) NOT NULL,
+    time_bucket             TIMESTAMPTZ  NOT NULL,
+    granularity             VARCHAR(16)  NOT NULL CHECK (granularity IN ('HOURLY', 'DAILY')),
+    total_events            INTEGER      NOT NULL DEFAULT 0,
+    active_alarm_count      INTEGER      NOT NULL DEFAULT 0,
+    door_forced_count       INTEGER      NOT NULL DEFAULT 0,
+    tamper_count            INTEGER      NOT NULL DEFAULT 0,
+    fire_alarm_count        INTEGER      NOT NULL DEFAULT 0,
+    power_fail_count        INTEGER      NOT NULL DEFAULT 0,
+    emergency_release_count INTEGER      NOT NULL DEFAULT 0,
+    latest_event_code       VARCHAR(32),
+    latest_state            VARCHAR(24),
+    latest_severity         VARCHAR(16),
+    computed_at             TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (school_id, brick_point_uri, sensor_id, time_bucket, granularity)
+);
+
+CREATE TABLE IF NOT EXISTS smart_building.gold_cross_vertical_correlations (
+    correlation_id         VARCHAR(128) PRIMARY KEY,
+    root_cause_event_id    VARCHAR(128) NOT NULL,
+    root_cause_vertical    VARCHAR(32)  NOT NULL DEFAULT 'building_power',
+    root_cause_asset_uri   TEXT         NOT NULL,
+    root_cause_asset_label VARCHAR(160) NOT NULL,
+    root_cause_alert_type  VARCHAR(64)  NOT NULL,
+    root_cause_time        TIMESTAMPTZ  NOT NULL,
+    symptom_event_id       VARCHAR(128) NOT NULL,
+    symptom_vertical       VARCHAR(32)  NOT NULL DEFAULT 'proscalar_security',
+    symptom_asset_uri      TEXT         NOT NULL,
+    symptom_asset_label    VARCHAR(160) NOT NULL,
+    symptom_event_code     VARCHAR(32)  NOT NULL,
+    symptom_message        TEXT,
+    symptom_time           TIMESTAMPTZ  NOT NULL,
+    hop_distance           INTEGER      NOT NULL,
+    kg_path                JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    time_delta_seconds     INTEGER      NOT NULL,
+    confidence             VARCHAR(16)  NOT NULL CHECK (confidence IN ('HIGH', 'MEDIUM', 'LOW')),
+    explanation            TEXT         NOT NULL,
+    computed_at            TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_gold_correlations_time
+    ON smart_building.gold_cross_vertical_correlations (root_cause_time DESC, confidence);

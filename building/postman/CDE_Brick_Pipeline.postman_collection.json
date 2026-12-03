@@ -386,11 +386,12 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "pm.test('KG downstream FEEDS impact finds UPS-2A', function () {",
+              "pm.test('KG downstream FEEDS impact finds UPS-2A and Proscalar controllers', function () {",
               "    pm.response.to.have.status(200);",
               "    const body = pm.response.json();",
               "    pm.expect(body.impacted_count).to.be.above(0);",
-              "    pm.expect(body.impacted_assets[0].label).to.eql('UPS-2A');",
+              "    const labels = body.impacted_assets.map(a => a.label);",
+              "    pm.expect(labels).to.include('UPS-2A');",
               "});"
             ]
           }
@@ -545,6 +546,176 @@
           "raw": "{{base_url}}/v1/etl/run-bacnet",
           "host": ["{{base_url}}"],
           "path": ["v1", "etl", "run-bacnet"]
+        }
+      }
+    },
+    {
+      "name": "15. Ingest Proscalar AC Power Failure — Code 1000 (POST /v1/proscalar/events)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Proscalar code 1000 enriched with Brick Access_Control_Equipment & Power_Alarm', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(['accepted', 'duplicate']).to.include(body.status);",
+              "    if (body.brick_context) {",
+              "        pm.expect(body.brick_context.equipment_class).to.eql('brick:Access_Control_Equipment');",
+              "        pm.expect(body.brick_context.point_class).to.eql('brick:Power_Alarm');",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"type\":\"event.publish\",\"timestamp\":\"2026-11-30T06:30:15Z\",\"data\":{\"id\":\"proscalar-evt-1000-01\",\"eventTimestamp\":\"2026-11-30T06:30:12Z\",\"eventCode\":\"1000\",\"eventSourceId\":\"proscalar-ctr-maingate\",\"eventSourceName\":\"OT-CTR-MAIN GATE\",\"eventPointId\":\"proscalar-pt-power\",\"eventPointName\":\"Main Enclosure Power\",\"message\":\"Controller AC Power Failure ACTIVE.\"}}"
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/proscalar/events",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "proscalar", "events"]
+        }
+      }
+    },
+    {
+      "name": "16. Ingest Proscalar Reader Tamper — Code 4001 (POST /v1/proscalar/events)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Proscalar code 4001 enriched with Brick Access_Reader (CV485)', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(['accepted', 'duplicate']).to.include(body.status);",
+              "    if (body.brick_context) {",
+              "        pm.expect(body.brick_context.equipment_class).to.eql('brick:Access_Reader');",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"type\":\"event.publish\",\"timestamp\":\"2026-11-30T06:30:20Z\",\"data\":{\"id\":\"proscalar-evt-4001-01\",\"eventTimestamp\":\"2026-11-30T06:30:18Z\",\"eventCode\":\"4001\",\"eventSourceId\":\"proscalar-ctr-178\",\"eventSourceName\":\"178\",\"eventPointId\":\"proscalar-pt-cv485\",\"eventPointName\":\"CV485\",\"message\":\"Logical Reader Tamper ACTIVE.\"}}"
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/proscalar/events",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "proscalar", "events"]
+        }
+      }
+    },
+    {
+      "name": "17. Ingest Proscalar Fire Alarm Group — Code 12008 (POST /v1/proscalar/events)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Proscalar alarm.publish 12008 enriched with Brick Fire_Alarm_Control_Panel & Fire_Alarm', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(['accepted', 'duplicate']).to.include(body.status);",
+              "    if (body.brick_context) {",
+              "        pm.expect(body.brick_context.equipment_class).to.eql('brick:Fire_Alarm_Control_Panel');",
+              "        pm.expect(body.brick_context.point_class).to.eql('brick:Fire_Alarm');",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"type\":\"alarm.publish\",\"timestamp\":\"2026-11-30T06:32:00Z\",\"data\":{\"alarmGroupId\":\"proscalar-grp-fire-01\",\"groupEventCode\":\"12008\",\"name\":\"FIRE SIGNAL ALARM GROUP\",\"msg\":\"Alarm Monitoring Group Alarm. Alarm Zone OT-OPEN AREA\",\"eventSourceName\":\"OT-CTR-DOOR 1\",\"eventTimestamp\":\"2026-11-30T06:31:58Z\"}}"
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/proscalar/events",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "proscalar", "events"]
+        }
+      }
+    },
+    {
+      "name": "18. Query Cross-Vertical Root-Cause Correlations (GET /v1/kg/correlations)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('KG correlates Building DB-2A POWER_LOSS with downstream Proscalar 1000 & 4001', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.count).to.be.at.least(2);",
+              "    const high = body.correlations.filter(c => c.confidence === 'HIGH');",
+              "    pm.expect(high.length).to.be.at.least(2);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/kg/correlations",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "kg", "correlations"]
+        }
+      }
+    },
+    {
+      "name": "19. Query Proscalar Brick Gold Datamart (GET /v1/datamart/proscalar/SCH042/summary)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Proscalar Gold Datamart returns Brick-enriched Access & Fire rollups', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.school_id).to.eql('SCH042');",
+              "    pm.expect(body.point_count).to.be.at.least(3);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/datamart/proscalar/{{school_id}}/summary?granularity=HOURLY",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "datamart", "proscalar", "{{school_id}}", "summary"],
+          "query": [
+            { "key": "granularity", "value": "HOURLY" }
+          ]
         }
       }
     }

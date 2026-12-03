@@ -70,6 +70,7 @@ configure_route "building-sensors-route"      "/v1/sensors"      '["GET","OPTION
 configure_route "building-datamart-route"     "/v1/datamart"     '["GET","OPTIONS"]'
 configure_route "building-kg-route"           "/v1/kg"           '["GET","OPTIONS"]'
 configure_route "building-etl-route"          "/v1/etl"          '["POST","OPTIONS"]'
+configure_route "building-proscalar-route"    "/v1/proscalar"    '["POST","GET","OPTIONS"]'
 
 # 3. Attach Perimeter Security & Rate-Limiting Plugins (no body transformation)
 echo -e "\n[3/4] Attaching key-auth & rate-limiting plugins..."
