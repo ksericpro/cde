@@ -6,7 +6,7 @@ The **Common Data Environment (CDE)** (evolving into **`dat-shift AI`**) is an e
 
 ## 1. End-to-End Master Architecture
 
-![Common Data Environment (CDE) — Unified Multi-Vertical, Brick Ontology & Medallion Lakehouse Architecture](presentation/CDE%20Unified%20Multi-Veritial%20Brick%20Ontology.png)
+![Common Data Environment (CDE) — Unified Multi-Vertical, Brick Ontology & Medallion Lakehouse Architecture](presentation/2.%20CDE%20Unified%20Multi-Vertical%20Brick%20Ontology%20Architecture.png)
 
 ---
 
@@ -54,7 +54,7 @@ The **Common Data Environment (CDE)** (evolving into **`dat-shift AI`**) is an e
 ### 4.1 Pipeline 1: BACnet Edge Gateway (`zaarr-bacnet-gw-01` @ MITEC) $\rightarrow$ CDE $\rightarrow$ iMOPS & Medallion Lakehouse
 Full guide: **[docs/bacnet-integrate-setup.md](file:///c:/Projects/cde/docs/bacnet-integrate-setup.md)**
 
-![BACnet Edge to iMOPS Lakehouse Pipeline](presentation/5.%20BACnet%20Edge%20to%20iMOPS%20Lakehouse%20Pipeline.png)
+![BACnet Edge to iMOPS Lakehouse Pipeline](presentation/5.%20Optergy%20P864%20BACnet%20to%20Brick%20Lakehouse%20Pipeline.png)
 
 * **Site:** `Malaysia International Trade and Exhibition Centre` (Optergy P864 controller `device_id: 864077`, 12 sensors: 5 continuous wireless environmental points `AI-101`, `AI-102`, `AV-27126`, `AI-201`, `AI-202` + 7 safety/security dry contacts `BI-1`..`BI-7`).
 * **Kong Gateway Service:** `cde-bacnet-adapter-service` (`X-API-Key: zaarr-bacnet-gw01-key-2026`, `600 req/min` rate limit).
@@ -80,7 +80,7 @@ Full guide: **[docs/bacnet-integrate-setup.md](file:///c:/Projects/cde/docs/bacn
 ### 4.2 Pipeline 2: Proscalar Access Control & Fire Alarms $\rightarrow$ Kong WAF $\rightarrow$ n8n $\rightarrow$ iMOPS & Brick KG
 Full guides: **[apigw/docs/implement_waf_features.md](file:///c:/Projects/cde/apigw/docs/implement_waf_features.md)** and **[n8n/readme.md](file:///c:/Projects/cde/n8n/readme.md)**
 
-![Proscalar Access Control & Fire — Brick Ontology & Cross-Vertical Root-Cause Pipeline](presentation/Proscalar%20Brick%20Ontology%20Pipeline.png)
+![Proscalar Access Control & Fire — Brick Ontology & Cross-Vertical Root-Cause Pipeline](presentation/4.%20Proscalar%20Brick%20Ontology%20%26%20Cross-Vertical%20Pipeline.png)
 
 * **Kong Gateway Service:** `imops-proscalar-n8n-service` (`POST /api/proscalar/webhook` $\rightarrow$ `http://n8n-server:5678/webhook/proscalar`).
 * **Redis WAF Penalty Box (`kong-redis`):** Enforces a sliding burst limit (`30` requests per `10s` window in `waf:rate:<ip>`) and locks out offending IPs for `60s` (`waf:ban:<ip>`, returning `429 Too Many Requests` at the edge), with a `100ms` fail-open timeout so life-safety alarms are never dropped.
@@ -127,7 +127,7 @@ Full manual: **[MQ/production_mq_manual.md](file:///c:/Projects/cde/MQ/productio
 ### 4.5 Pipeline 5: Smart Building Vertical (Brick Ontology, Knowledge Graph, Power & Optergy BACnet)
 Full guides: **[building/README.md](file:///c:/Projects/cde/building/README.md)**, **[building/VERIFICATION_GUIDE.md](file:///c:/Projects/cde/building/VERIFICATION_GUIDE.md)**, **[Building_Vertical_Data_and_API_Architecture.md](file:///c:/Projects/cde/docs/Data%20Ontology/Building_Vertical_Data_and_API_Architecture.md)**, and **[Optergy_P864_Brick_CDE_Architecture.docx](file:///c:/Projects/cde/presentation/Optergy_P864_Brick_CDE_Architecture.docx)**
 
-![CDE Smart Building Vertical — Optergy P864 BACnet to Brick Ontology & Medallion Lakehouse Pipeline](presentation/Optery%20Data%20Pipeline%20Infographic.png)
+![CDE Smart Building Vertical — Optergy P864 BACnet to Brick Ontology & Medallion Lakehouse Pipeline](presentation/5.%20Optergy%20P864%20BACnet%20to%20Brick%20Lakehouse%20Pipeline.png)
 
 * **Brick Ontology & Knowledge Graph (`ontology` & `kg`):** SHACL-validated Brick Schema v1.4 models (`building_schema.ttl` for `SCH042` Power + `optergy_bacnet.ttl` for MITEC Optergy P864's 12 BACnet sensors + `proscalar_access_fire.ttl` for Proscalar Access & Fire) synced via SPARQL into PostgreSQL `ontology.brick_entity_mapping` (19 sensors), `kg.nodes` (43 nodes), `kg.edges` (71 edges), and MinIO `s3://lake-curated/building/dim_brick_entities.parquet`.
 * **Kong Gateway Service:** `cde-building-power-service` (`X-API-Key: cde-building-power-key-2026`, `600 req/min`, raw-body passthrough for Standard Webhooks HMAC-SHA256) proxying `/v1/power-events`, `/v1/proscalar`, `/v1/sensors`, `/v1/datamart/*`, `/v1/kg/*`, and `/v1/etl/*` to `cde-building-api:8095`.

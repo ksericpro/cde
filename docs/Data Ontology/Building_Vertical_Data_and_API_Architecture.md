@@ -2,7 +2,7 @@
 
 > **Purpose:** Define how Building Management System (BMS / MEP) data — starting with **Power Monitoring** and expanding to **HVAC, Environmental/BACnet, Lighting, and Water** — is modeled, ingested, stored, and exposed through APIs within the Common Data Environment (CDE), aligned with Brick Schema, CloudEvents 1.0, the **CDE Ontology & Knowledge Graph (`ontology` / `kg`)**, and the existing CDE stack (`Kong`, `Mosquitto`, `MinIO`, `PostgreSQL`, `Redis`, `i-MOPS`, `VIZZIO Digital Twin`).
 
-![Common Data Environment (CDE) — Unified Multi-Vertical, Brick Ontology & Medallion Lakehouse Architecture](../../presentation/CDE%20Unified%20Multi-Veritial%20Brick%20Ontology.png)
+![Common Data Environment (CDE) — Unified Multi-Vertical, Brick Ontology & Medallion Lakehouse Architecture](../../presentation/2.%20CDE%20Unified%20Multi-Vertical%20Brick%20Ontology%20Architecture.png)
 
 ---
 
@@ -236,12 +236,12 @@ As additional Building subsystems are onboarded (HVAC, Water, Lighting, BACnet),
    - Auto-provisioned **CDE Smart Building Data Mart** Grafana dashboard (`grafana/provisioning/dashboards/definitions/datamart/cde-smart-building-datamart.json`, `http://localhost:3000/d/cde-smart-building-datamart`).
 3. **Phase 3A — Optergy P864 BACnet Brick Onboarding *(Implemented & Verified)*:**
    - Onboarded MITEC Optergy P864 BACnet controller (`device_id: 864077`, all 12 points `AI-101..AI-202`, `AV-27126`, `BI-1..BI-7`) via `building/ontology/optergy_bacnet.ttl` + `etl/bacnet_to_smart_building.py` with zero changes to Optergy's inbound API.
-   - Architecture visual: `presentation/Optery Data Pipeline Infographic.png`
+   - Architecture visual: `presentation/5. Optergy P864 BACnet to Brick Lakehouse Pipeline.png`
 4. **Phase 4 — Proscalar Access Control & Fire Brick/KG Onboarding & Cross-Vertical Correlation *(Implemented & Verified — 11/11 Tests)*:**
    - **Zero-Disruption Integration:** Existing Proscalar webhook (`POST /api/proscalar/webhook` → Kong WAF → n8n → iMOPS → `mart_security.*`) and TPI door census poll remain 100% unchanged.
    - **Brick & KG Modeling (`building/ontology/proscalar_access_fire.ttl`):** Modeled `OT-CTR-MAIN GATE` (`brick:Access_Control_Equipment`), `CV485 (Controller 178)` (`brick:Access_Reader`), `OT-CTR-DOOR 1` (`brick:Fire_Alarm_Control_Panel`), and 6 Proscalar points with cross-vertical `DB-2A FEEDS OT-CTR-MAIN GATE -> CV485` edges in `kg`.
    - **Cross-Vertical Root-Cause Correlation (`POST /v1/proscalar/events`, `GET /v1/kg/correlations`, Grafana Panels 15 & 16):** Correlates Building `POWER_LOSS` on `DB-2A` with downstream Proscalar `1000` (AC Power Fail, hop 1) and `4001` (Reader Tamper, hop 2) at `HIGH` confidence.
 
-   ![Proscalar Access Control & Fire — Brick Ontology & Cross-Vertical Root-Cause Pipeline](../../presentation/Proscalar%20Brick%20Ontology%20Pipeline.png)
+   ![Proscalar Access Control & Fire — Brick Ontology & Cross-Vertical Root-Cause Pipeline](../../presentation/4.%20Proscalar%20Brick%20Ontology%20%26%20Cross-Vertical%20Pipeline.png)
 5. **Phase 3B — Additional BMS Disciplines *(On-Demand — Future Hardware)*:**
    - Add HVAC (chillers/AHUs/VAVs), Water meters, and Lighting `.ttl` models under `building/ontology/` feeding `smart_building.*` as new sites/vendors are onboarded (auto-discovered by the existing multi-ontology loader with zero code changes).

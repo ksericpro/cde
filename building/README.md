@@ -2,7 +2,7 @@
 
 Implements the Building Vertical semantic layer (`ontology` + `kg`), Medallion Data Lakehouse (`raw` → `silver` → `smart_building`), Standard Webhooks CloudEvents 1.0 API, Polars/DuckDB ETL, Optergy P864 BACnet Brick enrichment, and Postman v2.1 test suite.
 
-![Common Data Environment (CDE) — Unified Multi-Vertical, Brick Ontology & Medallion Lakehouse Architecture](../presentation/CDE%20Unified%20Multi-Veritial%20Brick%20Ontology.png)
+![Common Data Environment (CDE) — Unified Multi-Vertical, Brick Ontology & Medallion Lakehouse Architecture](../presentation/2.%20CDE%20Unified%20Multi-Vertical%20Brick%20Ontology%20Architecture.png)
 
 ## Directory Structure
 
