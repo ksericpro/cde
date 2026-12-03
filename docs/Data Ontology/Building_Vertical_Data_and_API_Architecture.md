@@ -209,8 +209,9 @@ building/
 | **Historical Telemetry** | `GET /v1/power-events` | Cursor-paginated event history (`school_id`, `from`, `to`, `simulated`, `limit`, `cursor`). |
 | **Gold Datamart (Power)** | `GET /v1/datamart/schools/{school_id}/summary` | Aggregated Building/Room/Panel power metrics from `smart_building.gold_building_telemetry_rollups` (`building_id`, `granularity=HOURLY\|DAILY`, `include_simulated=false`). *(Alias: `GET /v1/datamart/buildings/{building_id}/summary`)* |
 | **Gold Datamart (BACnet)** | `GET /v1/datamart/bacnet/{site_code}/summary` | Brick-enriched Optergy P864 BACnet environmental & safety rollups from `smart_building.gold_bacnet_telemetry_rollups` (`granularity=HOURLY\|DAILY`). |
-| **Lakehouse ETL Triggers** | `POST /v1/etl/run`<br>`POST /v1/etl/run-bacnet` | On-demand Medallion ETL (Power Bronze→Silver→Gold and Optergy BACnet Silver→Brick→Gold) writing to PostgreSQL & MinIO Parquet. |
-| **Knowledge Graph (`kg`)** | `GET /v1/kg/assets/{uri}/impact`<br>`GET /v1/kg/assets/{uri}/root-cause` | Multi-hop downstream blast-radius (`FEEDS*`) and upstream root-cause traversal over `kg.nodes` / `kg.edges` in PostgreSQL. |
+| **Proscalar Ingestion & Gold** | `POST /v1/proscalar/events`<br>`GET /v1/datamart/proscalar/{school_id}/summary` | Additive Brick-enriched Proscalar Access Control & Fire event ingestion (`raw.proscalar_events` / `silver.fact_proscalar_events`) and Gold rollups (`smart_building.gold_proscalar_telemetry_rollups`). |
+| **Lakehouse ETL Triggers** | `POST /v1/etl/run`<br>`POST /v1/etl/run-bacnet`<br>`POST /v1/etl/run-proscalar` | On-demand Medallion ETL (Power Bronze→Silver→Gold, Optergy BACnet Silver→Brick→Gold, and Proscalar Silver→Brick→Gold + Cross-Vertical Correlation) writing to PostgreSQL & MinIO Parquet. |
+| **Knowledge Graph (`kg`)** | `GET /v1/kg/assets/{uri}/impact`<br>`GET /v1/kg/assets/{uri}/root-cause`<br>`GET /v1/kg/correlations` | Multi-hop downstream blast-radius (`FEEDS*`), upstream root-cause traversal over `kg.nodes` / `kg.edges`, and persisted cross-vertical fault correlations (`smart_building.gold_cross_vertical_correlations`). |
 
 ### 5.3 Future Building Subsystems Pattern
 As additional Building subsystems are onboarded (HVAC, Water, Lighting, BACnet), they follow the exact same convention without redesigning the core ontology or datamart:
@@ -223,7 +224,7 @@ As additional Building subsystems are onboarded (HVAC, Water, Lighting, BACnet),
 
 ## 6. Phased Implementation Plan & Status
 
-> Full end-to-end verification runbook: **[building/VERIFICATION_GUIDE.md](file:///c:/Projects/cde/building/VERIFICATION_GUIDE.md)** (`10/10` pytest tests passing).
+> Full end-to-end verification runbook: **[building/VERIFICATION_GUIDE.md](file:///c:/Projects/cde/building/VERIFICATION_GUIDE.md)** (`11/11` pytest tests passing; 19 Postman requests across Power, Optergy BACnet & Proscalar Access/Fire).
 
 1. **Phase 1 — Building Vertical Core & Power Monitoring *(Implemented & Verified)*:**
    - Brick `.ttl` ontology (`building_schema.ttl`), SHACL validator, SPARQL-to-Postgres (`ontology` & `kg`) and Parquet sync.
@@ -237,11 +238,15 @@ As additional Building subsystems are onboarded (HVAC, Water, Lighting, BACnet),
 3. **Phase 3A — Optergy P864 BACnet Brick Onboarding *(Implemented & Verified)*:**
    - Onboarded MITEC Optergy P864 BACnet controller (`device_id: 864077`, all 12 points `AI-101..AI-202`, `AV-27126`, `BI-1..BI-7`) via `building/ontology/optergy_bacnet.ttl` + `etl/bacnet_to_smart_building.py` with zero changes to Optergy's inbound API.
    - Architecture visual: `presentation/5. Optergy P864 BACnet to Brick Lakehouse Pipeline.png`
-4. **Phase 4 — Proscalar Access Control & Fire Brick/KG Onboarding & Cross-Vertical Correlation *(Implemented & Verified — 11/11 Tests)*:**
+4. **Phase 4 — Proscalar Access Control & Fire Brick/KG Onboarding & Cross-Vertical Correlation *(Implemented & Verified — 11/11 Tests, Postman #15–#19)*:**
    - **Zero-Disruption Integration:** Existing Proscalar webhook (`POST /api/proscalar/webhook` → Kong WAF → n8n → iMOPS → `mart_security.*`) and TPI door census poll remain 100% unchanged.
-   - **Brick & KG Modeling (`building/ontology/proscalar_access_fire.ttl`):** Modeled `OT-CTR-MAIN GATE` (`brick:Access_Control_Equipment`), `CV485 (Controller 178)` (`brick:Access_Reader`), `OT-CTR-DOOR 1` (`brick:Fire_Alarm_Control_Panel`), and 6 Proscalar points with cross-vertical `DB-2A FEEDS OT-CTR-MAIN GATE -> CV485` edges in `kg`.
-   - **Cross-Vertical Root-Cause Correlation (`POST /v1/proscalar/events`, `GET /v1/kg/correlations`, Grafana Panels 15 & 16):** Correlates Building `POWER_LOSS` on `DB-2A` with downstream Proscalar `1000` (AC Power Fail, hop 1) and `4001` (Reader Tamper, hop 2) at `HIGH` confidence.
+   - **Brick & KG Modeling (`building/ontology/proscalar_access_fire.ttl`):** Modeled `OT-CTR-MAIN GATE` (`brick:Access_Control_Equipment`), `CV485 (Controller 178)` (`brick:Access_Reader`), `OT-CTR-DOOR 1` (`brick:Fire_Alarm_Control_Panel`), and 6 Proscalar points (`OT-MAIN GATE`, `Main Enclosure Power` `1000`, `EMERGENCY DOOR RELEASE BUTTON` `5014`, `CV485` `4001/4000`, `FIRE SIGNAL ALARM GROUP` `12008`, `PANIC ALARM ZONE`) with cross-vertical `DB-2A FEEDS OT-CTR-MAIN GATE -> CV485` and `DB-2A FEEDS OT-CTR-DOOR 1` edges in `kg` (expanding the unified KG to 19 sensors, 43 nodes, 71 edges).
+   - **Medallion ETL & Cross-Vertical Root-Cause Correlation (`etl/proscalar_to_smart_building.py`, `POST /v1/proscalar/events`, `POST /v1/etl/run-proscalar`, `GET /v1/datamart/proscalar/{school_id}/summary`, `GET /v1/kg/correlations`, Grafana Panels 15 & 16):** Persists `raw.proscalar_events`, `silver.fact_proscalar_events`, `smart_building.gold_proscalar_telemetry_rollups`, and `smart_building.gold_cross_vertical_correlations`, correlating Building `POWER_LOSS` on `DB-2A` with downstream Proscalar `1000` (AC Power Fail, hop 1) and `4001` (Reader Tamper, hop 2) at `HIGH` confidence.
 
    ![Proscalar Access Control & Fire — Brick Ontology & Cross-Vertical Root-Cause Pipeline](../../presentation/4.%20Proscalar%20Brick%20Ontology%20%26%20Cross-Vertical%20Pipeline.png)
-5. **Phase 3B — Additional BMS Disciplines *(On-Demand — Future Hardware)*:**
+5. **Phase 5 — SICC Video Analytics (VA) Brick & KG Onboarding *(Planned — Outstanding Roadmap)*:**
+   - **Zero-Disruption Integration:** Existing SICC VA camera triggers (`GET/POST /va/sov-38alt-*` → Kong Lua Translator → iMOPS `/api/incidents/monitor` → Vizzio 3D Digital Twin WebSocket `/socket.io`) remain 100% unchanged; Brick enrichment runs as an additive mirror (`POST /v1/sicc/events` → `raw.sicc_va_events` → `silver.fact_sicc_va_events` → `smart_building.gold_sicc_va_rollups` + MinIO Parquet).
+   - **Brick & KG Modeling (`building/ontology/sicc_video_analytics.ttl`):** Model the full **SOV 38ALT** spatial hierarchy (`brick:Site` → `brick:Building` → `L1`–`L6` `brick:Floor` / `brick:Rooftop` / `brick:Outdoor_Area` → `brick:Lobby`, `brick:Hallway`, `brick:Room`, `brick:Parking_Space`, `brick:Entrance`), 16 `brick:Surveillance_Camera` units, and all **21 VA detection points** (`FIRE` → `brick:Fire_Alarm`, `SMOKING` → `brick:Smoke_Detection_Alarm`, `CROWDING` → `brick:Occupancy_Status`, `INTRUSION` → `brick:Emergency_Alarm`, `LOITERING` & `ILLEGAL_PARKING` → `brick:Alarm`).
+   - **Cross-Vertical Verification & Root Cause:** Correlate CCTV `FIRE` / `SMOKING` detections with Proscalar `Fire_Alarm_Control_Panel` alarms in the same zone, correlate `Main Gate Perimeter` CCTV `INTRUSION` with Proscalar `OT-CTR-MAIN GATE` forced-door / denied-badge events, and link cameras / PoE switches via `brick:isFedBy` to electrical DB panels for power-to-camera outage diagnosis.
+6. **Phase 3B — Additional BMS Disciplines *(On-Demand — Future Hardware)*:**
    - Add HVAC (chillers/AHUs/VAVs), Water meters, and Lighting `.ttl` models under `building/ontology/` feeding `smart_building.*` as new sites/vendors are onboarded (auto-discovered by the existing multi-ontology loader with zero code changes).
