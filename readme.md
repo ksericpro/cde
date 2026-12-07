@@ -93,7 +93,7 @@ Full guides: **[apigw/docs/implement_waf_features.md](file:///c:/Projects/cde/ap
 ### 4.3 Pipeline 3: SICC (`SOV @ 38ALT`) & DORS Video Analytics Cameras $\rightarrow$ Kong $\rightarrow$ iMOPS & Vizzio 3D Digital Twin
 Full guides: **[apigw/docs/VA_SICC_Kong_Gateway_Implementation.md](file:///c:/Projects/cde/apigw/docs/VA_SICC_Kong_Gateway_Implementation.md)** and **[apigw/docs/VA_DORS_Kong_Gateway_Implementation.md](file:///c:/Projects/cde/apigw/docs/VA_DORS_Kong_Gateway_Implementation.md)**
 
-![SICC Video Analytics Digital Twin Pipeline](presentation/3.%20SICC%20Video%20Analytics%20Digital%20Twin%20Pipeline.png)
+![SICC Video Analytics — Brick Ontology, Knowledge Graph & Digital Twin Pipeline](presentation/3.%20SICC%20Brick%20Ontology%20KG%20%26%20Digital%20Twin%20Pipeline.png)
 
 * **Inbound VA Camera Translation (`imops-sicc-incident-service` & `imops-dors-incident-service`):**
   * Exposes 21 SICC camera routes (`/va/sov-38alt-...`) and 4 DORS camera routes (`/va/dors-...`).
