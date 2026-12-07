@@ -419,7 +419,7 @@ def test_sample_artifacts_and_postman_collection_integrity() -> None:
     env_local = json.loads((BASE_DIR / "postman" / "CDE_Local.postman_environment.json").read_text(encoding="utf-8"))
     env_kong = json.loads((BASE_DIR / "postman" / "CDE_Kong_Gateway.postman_environment.json").read_text(encoding="utf-8"))
     assert coll["info"]["schema"].endswith("/v2.1.0/collection.json")
-    assert len(coll["item"]) == 19
+    assert len(coll["item"]) == 24
     power_post_items = [
         i
         for i in coll["item"]
@@ -503,9 +503,9 @@ async def test_optergy_p864_brick_ontology_kg_and_smart_building_etl(tmp_path: P
     report = validate_brick_ttl(optergy_ttl)
     assert report.valid, f"Optergy Brick validation failed: {report.shacl_report_text} / {report.brickschema_report_text}"
 
-    # Multi-ontology directory sync loads SCH042 Power (1) + OPTERGY-SDC (12) + Proscalar (6) = 19 sensors
+    # Multi-ontology directory sync loads SCH042 Power (1) + OPTERGY-SDC (12) + Proscalar (6) + SICC SOV_38ALT (22) = 41 sensors
     all_mappings = extract_brick_mappings(BASE_DIR / "ontology")
-    assert len(all_mappings) == 19
+    assert len(all_mappings) == 41
     optergy_mappings = [m for m in all_mappings if m["school_id"] == "OPTERGY-SDC"]
     assert len(optergy_mappings) == 12
 
@@ -621,7 +621,7 @@ def test_grafana_smart_building_dashboard_json_integrity() -> None:
     dash = json.loads(dash_path.read_text(encoding="utf-8"))
     assert dash["uid"] == "cde-smart-building-datamart"
     data_panels = [p for p in dash["panels"] if p["type"] != "row"]
-    assert len(data_panels) == 16
+    assert len(data_panels) == 18
     sql_blobs = []
     for p in data_panels:
         assert p["datasource"]["uid"] == "CDESecurityDataMart"
@@ -639,6 +639,7 @@ def test_grafana_smart_building_dashboard_json_integrity() -> None:
         "smart_building.gold_building_telemetry_rollups",
         "smart_building.gold_bacnet_telemetry_rollups",
         "smart_building.gold_proscalar_telemetry_rollups",
+        "smart_building.gold_sicc_va_rollups",
         "smart_building.gold_cross_vertical_correlations",
     ):
         assert required_table in combined_sql
@@ -767,3 +768,175 @@ async def test_phase4_proscalar_brick_and_cross_vertical_correlation(tmp_path: P
         assert by_pt["Main Enclosure Power"]["power_fail_count"] == 1
         assert by_pt["CV485"]["tamper_count"] == 1
         assert by_pt["FIRE SIGNAL ALARM GROUP"]["fire_alarm_count"] == 1
+
+
+async def test_phase5_sicc_video_analytics_brick_and_correlations(tmp_path: Path) -> None:
+    sicc_ttl = BASE_DIR / "ontology" / "sicc_video_analytics.ttl"
+    report = validate_brick_ttl(sicc_ttl)
+    assert report.valid, f"SICC Brick validation failed: {report.shacl_report_text} / {report.brickschema_report_text}"
+    assert "Surveillance_Camera" in report.brick_classes_checked
+    assert "Smoke_Detection_Alarm" in report.brick_classes_checked
+    assert "Occupancy_Status" in report.brick_classes_checked
+    assert "Network_Video_Recorder" in report.brick_classes_checked
+
+    sicc_mappings = extract_brick_mappings(sicc_ttl)
+    va_mappings = [m for m in sicc_mappings if str(m["subsystem"]).startswith("sicc_va")]
+    assert len(va_mappings) == 21
+    assert len(sicc_mappings) == 22  # 21 VA points + 1 SOV-DB-L1 power point
+
+    cfg = Settings(
+        storage_backend="memory",
+        webhook_secret=TEST_SECRET,
+        redis_enabled=False,
+        minio_enabled=False,
+        mqtt_enabled=False,
+        local_lake_dir=str(tmp_path / ".lake"),
+        ontology_ttl_path=str(BASE_DIR / "ontology"),
+    )
+    store = MemoryStore(ttl_path=BASE_DIR / "ontology")
+    app = create_app(settings=cfg, store=store)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Verify multi-hop Power -> NVR -> 18 Surveillance Cameras KG traversal (19 assets)
+        impact = await client.get("/v1/kg/assets/urn:brick:site:SOV_38ALT:equip:SOV-DB-L1/impact")
+        assert impact.status_code == 200
+        assert impact.json()["impacted_count"] == 19
+        by_label = {a["label"]: a["hop"] for a in impact.json()["impacted_assets"]}
+        assert by_label["SOV 38ALT NVR & PoE Switch 01"] == 1
+        assert by_label["SOV 38ALT Main Gate"] == 2
+        assert by_label["SOV 38ALT L4 ICC 1"] == 2
+
+        root_cause = await client.get("/v1/kg/assets/urn:brick:site:SOV_38ALT:equip:CAM-Main_Gate/root-cause")
+        assert root_cause.status_code == 200
+        upstream = {a["label"]: a["hop"] for a in root_cause.json()["upstream_assets"]}
+        assert upstream["SOV 38ALT NVR & PoE Switch 01"] == 1
+        assert upstream["SOV-DB-L1"] == 2
+
+        # 2. Ingest native SICC VA SMOKING at Main Gate
+        ev_smoke = {
+            "event_id": "sicc-test-smoke-01",
+            "site": "SOV @ 38ALT",
+            "deviceName": "SOV 38ALT Main Gate VA SMOKING",
+            "incidentType": "SMOKING",
+            "timestamp": 1796020200,
+            "mode": "incident",
+            "metadata": {
+                "source": "vizzio_va",
+                "webhook": "smoking_sov_38alt_main_gate",
+                "associatedCamera": "SOV 38ALT Main Gate",
+            },
+        }
+        r1 = await client.post("/v1/sicc/events", json=ev_smoke)
+        assert r1.status_code == 200
+        b1 = r1.json()
+        assert b1["status"] == "accepted"
+        assert b1["site_code"] == "SOV_38ALT"
+        assert b1["brick_context"]["equipment_class"] == "brick:Surveillance_Camera"
+        assert b1["brick_context"]["point_class"] == "brick:Smoke_Detection_Alarm"
+
+        # Duplicate idempotency
+        r1_dup = await client.post("/v1/sicc/events", json=ev_smoke)
+        assert r1_dup.status_code == 200
+        assert r1_dup.json()["deduplicated"] is True
+
+        # 3. Ingest native SICC VA FIRE at Main Gate 45s later -> same-zone HIGH escalation correlation
+        ev_fire = {
+            "event_id": "sicc-test-fire-01",
+            "site": "SOV @ 38ALT",
+            "deviceName": "SOV 38ALT Main Gate VA FIRE",
+            "incidentType": "FIRE",
+            "timestamp": 1796020245,
+            "mode": "incident",
+            "metadata": {
+                "source": "vizzio_va",
+                "webhook": "fire_sov_38alt_main_gate",
+                "associatedCamera": "SOV 38ALT Main Gate",
+            },
+        }
+        r2 = await client.post("/v1/sicc/events", json=ev_fire)
+        assert r2.status_code == 200
+        b2 = r2.json()
+        assert b2["status"] == "accepted"
+        assert b2["brick_context"]["point_class"] == "brick:Fire_Alarm"
+        assert b2["correlations_detected"] >= 1
+        assert b2["root_cause_correlations"][0]["confidence"] == "HIGH"
+        assert b2["root_cause_correlations"][0]["root_cause_alert_type"] == "SMOKING"
+
+        # 4. Ingest L4 ICC 1 CROWDING (Occupancy_Status) & unmapped webhook (quarantined)
+        ev_crowd = {
+            "event_id": "sicc-test-crowd-01",
+            "site": "SOV @ 38ALT",
+            "deviceName": "SOV 38ALT L4 ICC 1 VA CROWDING",
+            "incidentType": "CROWDING",
+            "timestamp": 1796020290,
+            "mode": "incident",
+            "metadata": {
+                "source": "vizzio_va",
+                "webhook": "crowding_sov_38alt_l4_icc_1",
+                "associatedCamera": "SOV 38ALT L4 ICC 1",
+            },
+        }
+        r3 = await client.post("/v1/sicc/events", json=ev_crowd)
+        assert r3.status_code == 200
+        assert r3.json()["brick_context"]["point_class"] == "brick:Occupancy_Status"
+
+        ev_unknown = {
+            "event_id": "sicc-test-unknown-01",
+            "site": "SOV @ 38ALT",
+            "deviceName": "UNMAPPED CAMERA",
+            "incidentType": "LOITERING",
+            "timestamp": 1796020300,
+            "metadata": {"webhook": "loitering_unknown_cam_99"},
+        }
+        rq = await client.post("/v1/sicc/events", json=ev_unknown)
+        assert rq.status_code == 200
+        assert rq.json()["status"] == "quarantined"
+
+        # 5. Power Loss on SOV-DB-L1 -> CAMERA_OFFLINE on Main Gate (2-hop FEEDS* correlation)
+        ev_pwr = _make_power_event(
+            event_id="evt-sov-db-loss-01",
+            event_time="2026-11-30T06:35:00Z",
+            power_status="OFF",
+            alert_type="POWER_LOSS",
+            voltage_v=0.0,
+            sensor_id="SENSOR-SOV-DB-L1",
+            school_id="SOV_38ALT",
+        )
+        assert (await _post_signed(client, ev_pwr)).status_code == 200
+
+        ev_offline = {
+            "event_id": "sicc-test-offline-01",
+            "site": "SOV @ 38ALT",
+            "deviceName": "SOV 38ALT Main Gate CAMERA OFFLINE",
+            "incidentType": "CAMERA_OFFLINE",
+            "timestamp": "2026-11-30T06:35:20Z",
+            "mode": "incident",
+            "metadata": {
+                "source": "vizzio_va",
+                "associatedCamera": "SOV 38ALT Main Gate",
+            },
+        }
+        r_off = await client.post("/v1/sicc/events", json=ev_offline)
+        assert r_off.status_code == 200
+        off_corrs = [
+            c for c in r_off.json()["root_cause_correlations"] if c["root_cause_vertical"] == "building_power"
+        ]
+        assert len(off_corrs) == 1
+        assert off_corrs[0]["hop_distance"] == 2
+        assert off_corrs[0]["confidence"] == "HIGH"
+
+        # 6. Trigger SICC ETL & Query SICC Brick Gold Datamart summary
+        etl_resp = await client.post("/v1/etl/run-sicc")
+        assert etl_resp.status_code == 200
+        assert etl_resp.json()["gold_rollups_written"] >= 6
+
+        summary = await client.get("/v1/datamart/sicc/SOV_38ALT/summary?granularity=HOURLY")
+        assert summary.status_code == 200
+        s_body = summary.json()
+        assert s_body["site_code"] == "SOV_38ALT"
+        assert s_body["point_count"] >= 3
+        by_pt = {p["sensor_id"]: p for p in s_body["metrics_by_point"]}
+        assert by_pt["smoking_sov_38alt_main_gate"]["smoking_count"] == 1
+        assert by_pt["fire_sov_38alt_main_gate"]["fire_count"] == 1
+        assert by_pt["crowding_sov_38alt_l4_icc_1"]["crowding_count"] == 1

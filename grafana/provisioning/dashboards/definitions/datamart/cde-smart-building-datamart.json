@@ -662,7 +662,7 @@
           "refId": "A"
         }
       ],
-      "title": "Cross-Vertical Root-Cause Correlations (Building Power -> Proscalar Security)",
+      "title": "Cross-Vertical Root-Cause & Multi-Sensor Correlations (Power -> Proscalar / SICC VA)",
       "type": "table"
     },
     {
@@ -713,16 +713,101 @@
       ],
       "title": "Proscalar Access & Fire Brick Gold Rollups (smart_building.gold_proscalar_telemetry_rollups)",
       "type": "table"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 46 },
+      "id": 104,
+      "panels": [],
+      "title": "Phase 5: SICC Video Analytics (SOV @ 38ALT — Brick Surveillance Cameras & Zone Rollups)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Severity" },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "critical": { "color": "red", "index": 0, "text": "CRITICAL" },
+                      "high": { "color": "orange", "index": 1, "text": "HIGH" },
+                      "low": { "color": "blue", "index": 3, "text": "LOW" },
+                      "medium": { "color": "yellow", "index": 2, "text": "MEDIUM" }
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              { "id": "custom.cellOptions", "value": { "mode": "basic", "type": "color-background" } }
+            ]
+          }
+        ]
+      },
+      "gridPos": { "h": 8, "w": 15, "x": 0, "y": 47 },
+      "id": 17,
+      "options": {
+        "cellHeight": "sm",
+        "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT time_bucket AS \"Time Bucket (UTC)\", granularity AS \"Granularity\", level AS \"Level\", room_name AS \"Brick Zone\", camera_name AS \"Camera\", brick_point_class AS \"Point Class\", total_events AS \"Events\", fire_count AS \"Fire\", smoking_count AS \"Smoking\", intrusion_count AS \"Intrusion\", crowding_count AS \"Crowding\", loitering_count AS \"Loitering\", illegal_parking_count AS \"Illegal Parking\", latest_incident_type AS \"Last Incident\", latest_severity AS \"Severity\" FROM smart_building.gold_sicc_va_rollups ORDER BY time_bucket DESC, granularity ASC, total_events DESC LIMIT 50;",
+          "refId": "A"
+        }
+      ],
+      "title": "SICC Video Analytics Brick Gold Rollups (smart_building.gold_sicc_va_rollups)",
+      "type": "table"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 9, "x": 15, "y": 47 },
+      "id": 18,
+      "options": {
+        "cellHeight": "sm",
+        "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "CDESecurityDataMart" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT level AS \"Level\", room_name AS \"Brick Spatial Zone\", COUNT(DISTINCT camera_name) AS \"Cameras\", SUM(total_events) AS \"Total Alerts\", SUM(fire_count + smoking_count) AS \"Fire/Smoke\", SUM(intrusion_count) AS \"Intrusion\", SUM(crowding_count) AS \"Crowding\", SUM(loitering_count) AS \"Loitering\" FROM smart_building.gold_sicc_va_rollups WHERE granularity = 'DAILY' GROUP BY level, room_name ORDER BY SUM(total_events) DESC, level ASC;",
+          "refId": "A"
+        }
+      ],
+      "title": "SOV 38ALT Zone Risk Summary (Daily Brick Spatial Rollup)",
+      "type": "table"
     }
   ],
   "refresh": "30s",
   "schemaVersion": 39,
-  "tags": ["cde", "smart-building", "brick-ontology", "knowledge-graph", "optergy", "bacnet", "proscalar", "datamart"],
+  "tags": ["cde", "smart-building", "brick-ontology", "knowledge-graph", "optergy", "bacnet", "proscalar", "sicc", "video-analytics", "datamart"],
   "templating": { "list": [] },
   "time": { "from": "now-30d", "to": "now" },
   "timepicker": {},
   "timezone": "browser",
-  "title": "CDE Smart Building Data Mart (Brick, Power, Optergy BACnet & Proscalar)",
+  "title": "CDE Smart Building Data Mart (Brick, Power, Optergy, Proscalar & SICC VA)",
   "uid": "cde-smart-building-datamart",
   "version": 1,
   "weekStart": ""

@@ -693,6 +693,166 @@ def create_app(
             "correlations": formatted,
         }
 
+    @app.post(
+        "/v1/sicc/events",
+        tags=["SICC Video Analytics"],
+        summary="Ingest native SICC (SOV @ 38ALT) Video Analytics payload, enrich with Brick & correlate faults",
+    )
+    async def ingest_sicc_va_event(payload: dict[str, Any]) -> dict[str, Any]:
+        from etl.sicc_to_smart_building import normalize_sicc_va_event
+
+        mappings = store.list_all_mappings()
+        norm = normalize_sicc_va_event(payload, mappings)
+
+        bronze_key = worker.bronze_writer.write_sicc_raw_event(
+            payload, norm["event_time"], norm["event_id"]
+        )
+        inserted = store.insert_sicc_raw(
+            {
+                "event_id": norm["event_id"],
+                "site_name": norm["site_name"],
+                "incident_type": norm["incident_type"],
+                "device_name": norm["device_name"],
+                "camera_name": norm["camera_name"],
+                "webhook_id": norm["webhook_id"],
+                "mode": norm["mode"],
+                "event_time": norm["event_time"],
+                "s3_object_key": bronze_key,
+                "raw_payload": payload,
+                "is_quarantined": norm["is_quarantined"],
+                "quarantine_reason": norm["quarantine_reason"],
+            }
+        )
+        if not inserted:
+            return {
+                "status": "duplicate",
+                "deduplicated": True,
+                "event_id": norm["event_id"],
+                "incident_type": norm["incident_type"],
+            }
+
+        if norm["is_quarantined"]:
+            return {
+                "status": "quarantined",
+                "deduplicated": False,
+                "event_id": norm["event_id"],
+                "incident_type": norm["incident_type"],
+                "quarantined": True,
+                "quarantine_reason": norm["quarantine_reason"],
+            }
+
+        store.insert_sicc_silver(norm)
+        refresh_stats = (
+            store.refresh_sicc_and_correlations(
+                lake=worker.bronze_writer.lake,
+                bucket_publish=cfg.minio_bucket_publish,
+            )
+            if isinstance(store, PostgresStore)
+            else store.refresh_sicc_and_correlations()
+        )
+        related_corrs = [
+            c
+            for c in store.query_cross_vertical_correlations(limit=25)
+            if c["symptom_event_id"] == norm["event_id"] or c["root_cause_event_id"] == norm["event_id"]
+        ]
+
+        return {
+            "status": "accepted",
+            "deduplicated": False,
+            "event_id": norm["event_id"],
+            "site_code": norm["site_code"],
+            "incident_type": norm["incident_type"],
+            "event_category": norm["event_category"],
+            "severity": norm["severity"],
+            "camera_name": norm["camera_name"],
+            "brick_context": {
+                "building_uri": norm["brick_building_uri"],
+                "room_uri": norm["brick_room_uri"],
+                "equipment_uri": norm["brick_equipment_uri"],
+                "equipment_class": norm["brick_equipment_class"],
+                "point_uri": norm["brick_point_uri"],
+                "point_class": norm["brick_point_class"],
+                "subsystem": norm["subsystem"],
+            },
+            "correlations_detected": len(related_corrs),
+            "root_cause_correlations": related_corrs,
+            "refresh": refresh_stats,
+        }
+
+    @app.post(
+        "/v1/etl/run-sicc",
+        tags=["Lakehouse ETL"],
+        summary="Recompute SICC Video Analytics Brick Gold rollups and cross-vertical correlations",
+    )
+    async def trigger_sicc_brick_etl(
+        window_seconds: int = Query(default=900, ge=60, le=86400),
+    ) -> dict[str, Any]:
+        if isinstance(store, PostgresStore):
+            stats = store.refresh_sicc_and_correlations(
+                lake=worker.bronze_writer.lake,
+                bucket_publish=cfg.minio_bucket_publish,
+                window_seconds=window_seconds,
+            )
+            return {"status": "completed", "storage_backend": "postgres", **stats}
+
+        stats = store.refresh_sicc_and_correlations(window_seconds=window_seconds)
+        return {"status": "completed", "storage_backend": "memory", **stats}
+
+    @app.get(
+        "/v1/datamart/sicc/{site_code}/summary",
+        tags=["Gold Datamart"],
+        summary="Query Brick-enriched SICC Video Analytics Gold rollups from smart_building",
+    )
+    async def get_sicc_datamart_summary(
+        site_code: str,
+        granularity: Granularity = Query(default=Granularity.HOURLY),
+    ) -> dict[str, Any]:
+        rows = store.query_sicc_gold_rollups(
+            site_code=site_code,
+            granularity=granularity.value,
+        )
+        if not rows:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No Brick-enriched SICC VA Gold rollups found for '{site_code}'.",
+            )
+        latest_bucket = _format_utc(rows[0]["time_bucket"])
+        bucket_rows = [r for r in rows if _format_utc(r["time_bucket"]) == latest_bucket]
+        first = bucket_rows[0]
+        return {
+            "site_code": str(first["site_code"]),
+            "site_name": str(first["site_name"]),
+            "building_name": str(first["building_name"]),
+            "brick_building_uri": str(first["brick_building_uri"]),
+            "time_bucket": latest_bucket,
+            "granularity": granularity.value,
+            "point_count": len(bucket_rows),
+            "metrics_by_point": [
+                {
+                    "sensor_id": str(r["sensor_id"]),
+                    "subsystem": str(r["subsystem"]),
+                    "level": str(r["level"]),
+                    "room_name": str(r["room_name"]),
+                    "brick_room_uri": str(r["brick_room_uri"]),
+                    "camera_name": str(r["camera_name"]),
+                    "brick_equipment_uri": str(r["brick_equipment_uri"]),
+                    "brick_equipment_class": str(r["brick_equipment_class"]),
+                    "brick_point_uri": str(r["brick_point_uri"]),
+                    "brick_point_class": str(r["brick_point_class"]),
+                    "total_events": int(r["total_events"]),
+                    "fire_count": int(r["fire_count"]),
+                    "smoking_count": int(r["smoking_count"]),
+                    "intrusion_count": int(r["intrusion_count"]),
+                    "crowding_count": int(r["crowding_count"]),
+                    "loitering_count": int(r["loitering_count"]),
+                    "illegal_parking_count": int(r["illegal_parking_count"]),
+                    "latest_incident_type": r.get("latest_incident_type"),
+                    "latest_severity": r.get("latest_severity"),
+                }
+                for r in bucket_rows
+            ],
+        }
+
     return app
 
 

@@ -718,6 +718,174 @@
           ]
         }
       }
+    },
+    {
+      "name": "20. SICC VA: Main Gate SMOKING (POST /v1/sicc/events)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('SICC VA SMOKING enriches to brick:Smoke_Detection_Alarm on Surveillance_Camera', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(['accepted', 'duplicate']).to.include(body.status);",
+              "    if (body.status === 'accepted') {",
+              "        pm.expect(body.brick_context.equipment_class).to.eql('brick:Surveillance_Camera');",
+              "        pm.expect(body.brick_context.point_class).to.eql('brick:Smoke_Detection_Alarm');",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"event_id\":\"sicc-va-mg-smoke-01\",\"site\":\"SOV @ 38ALT\",\"deviceName\":\"SOV 38ALT Main Gate VA SMOKING\",\"incidentType\":\"SMOKING\",\"timestamp\":1796020200,\"mode\":\"incident\",\"metadata\":{\"source\":\"vizzio_va\",\"webhook\":\"smoking_sov_38alt_main_gate\",\"associatedCamera\":\"SOV 38ALT Main Gate\"}}"
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/sicc/events",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "sicc", "events"]
+        }
+      }
+    },
+    {
+      "name": "21. SICC VA: Main Gate FIRE — Same-Zone Escalation (POST /v1/sicc/events)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('SICC VA FIRE enriches to brick:Fire_Alarm and correlates with same-zone SMOKING', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(['accepted', 'duplicate']).to.include(body.status);",
+              "    if (body.status === 'accepted') {",
+              "        pm.expect(body.brick_context.point_class).to.eql('brick:Fire_Alarm');",
+              "        pm.expect(body.correlations_detected).to.be.at.least(1);",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"event_id\":\"sicc-va-mg-fire-01\",\"site\":\"SOV @ 38ALT\",\"deviceName\":\"SOV 38ALT Main Gate VA FIRE\",\"incidentType\":\"FIRE\",\"timestamp\":1796020245,\"mode\":\"incident\",\"metadata\":{\"source\":\"vizzio_va\",\"webhook\":\"fire_sov_38alt_main_gate\",\"associatedCamera\":\"SOV 38ALT Main Gate\"}}"
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/sicc/events",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "sicc", "events"]
+        }
+      }
+    },
+    {
+      "name": "22. SICC VA: L4 ICC 1 CROWDING — Occupancy Status (POST /v1/sicc/events)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('SICC VA CROWDING enriches to brick:Occupancy_Status', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(['accepted', 'duplicate']).to.include(body.status);",
+              "    if (body.status === 'accepted') {",
+              "        pm.expect(body.brick_context.point_class).to.eql('brick:Occupancy_Status');",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"event_id\":\"sicc-va-l4-crowd-01\",\"site\":\"SOV @ 38ALT\",\"deviceName\":\"SOV 38ALT L4 ICC 1 VA CROWDING\",\"incidentType\":\"CROWDING\",\"timestamp\":1796020290,\"mode\":\"incident\",\"metadata\":{\"source\":\"vizzio_va\",\"webhook\":\"crowding_sov_38alt_l4_icc_1\",\"associatedCamera\":\"SOV 38ALT L4 ICC 1\"}}"
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/sicc/events",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "sicc", "events"]
+        }
+      }
+    },
+    {
+      "name": "23. SICC KG Blast Radius: SOV-DB-L1 -> NVR -> 18 Cameras (GET /v1/kg/assets/.../impact)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('KG traverses SOV-DB-L1 -> SOV-NVR-01 -> 18 Surveillance Cameras (19 assets)', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.impacted_count).to.eql(19);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/kg/assets/urn:brick:site:SOV_38ALT:equip:SOV-DB-L1/impact",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "kg", "assets", "urn:brick:site:SOV_38ALT:equip:SOV-DB-L1", "impact"]
+        }
+      }
+    },
+    {
+      "name": "24. Query SICC VA Brick Gold Datamart (GET /v1/datamart/sicc/SOV_38ALT/summary)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('SICC VA Gold Datamart returns Brick-enriched camera rollups', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.site_code).to.eql('SOV_38ALT');",
+              "    pm.expect(body.point_count).to.be.at.least(3);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/datamart/sicc/SOV_38ALT/summary?granularity=HOURLY",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "datamart", "sicc", "SOV_38ALT", "summary"],
+          "query": [
+            { "key": "granularity", "value": "HOURLY" }
+          ]
+        }
+      }
     }
   ]
 }

@@ -427,3 +427,92 @@ CREATE TABLE IF NOT EXISTS smart_building.gold_cross_vertical_correlations (
 
 CREATE INDEX IF NOT EXISTS idx_gold_correlations_time
     ON smart_building.gold_cross_vertical_correlations (root_cause_time DESC, confidence);
+
+-- =============================================================================
+-- 8. PHASE 5: SICC VIDEO ANALYTICS (SOV @ 38ALT — RAW, SILVER, GOLD)
+--    Zero changes to existing SICC Kong VA -> iMOPS -> Vizzio Digital Twin!
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS raw.sicc_va_events (
+    raw_id            BIGSERIAL    PRIMARY KEY,
+    event_id          VARCHAR(128) NOT NULL UNIQUE,
+    site_name         VARCHAR(128) NOT NULL,
+    incident_type     VARCHAR(64)  NOT NULL,
+    device_name       VARCHAR(160),
+    camera_name       VARCHAR(160),
+    webhook_id        VARCHAR(160),
+    mode              VARCHAR(32)  NOT NULL DEFAULT 'incident',
+    event_time        TIMESTAMPTZ  NOT NULL,
+    received_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    s3_object_key     TEXT,
+    raw_payload       JSONB        NOT NULL,
+    is_quarantined    BOOLEAN      NOT NULL DEFAULT FALSE,
+    quarantine_reason TEXT
+);
+
+CREATE TABLE IF NOT EXISTS silver.fact_sicc_va_events (
+    event_pk              BIGSERIAL    PRIMARY KEY,
+    event_id              VARCHAR(128) NOT NULL UNIQUE,
+    site_code             VARCHAR(64)  NOT NULL,
+    site_name             VARCHAR(128) NOT NULL,
+    sensor_id             VARCHAR(160) NOT NULL,
+    camera_name           VARCHAR(160) NOT NULL,
+    device_name           VARCHAR(160),
+    incident_type         VARCHAR(64)  NOT NULL,
+    event_category        VARCHAR(32)  NOT NULL,
+    severity              VARCHAR(16)  NOT NULL DEFAULT 'medium',
+    mode                  VARCHAR(32)  NOT NULL DEFAULT 'incident',
+    event_time            TIMESTAMPTZ  NOT NULL,
+    received_at           TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    building_id           VARCHAR(128),
+    building_name         VARCHAR(160),
+    level                 VARCHAR(32),
+    room_name             VARCHAR(160),
+    equipment_name        VARCHAR(160),
+    brick_building_uri    TEXT,
+    brick_room_uri        TEXT,
+    brick_equipment_uri   TEXT,
+    brick_equipment_class VARCHAR(128),
+    brick_point_uri       TEXT,
+    brick_point_class     VARCHAR(128),
+    subsystem             VARCHAR(64)
+);
+
+CREATE INDEX IF NOT EXISTS idx_silver_sicc_va_time
+    ON silver.fact_sicc_va_events (site_code, event_time DESC);
+
+CREATE INDEX IF NOT EXISTS idx_silver_sicc_va_room
+    ON silver.fact_sicc_va_events (brick_room_uri, event_time DESC);
+
+CREATE TABLE IF NOT EXISTS smart_building.gold_sicc_va_rollups (
+    site_code             VARCHAR(64)  NOT NULL,
+    site_name             VARCHAR(128) NOT NULL,
+    building_name         VARCHAR(160) NOT NULL,
+    brick_building_uri    TEXT         NOT NULL,
+    level                 VARCHAR(32)  NOT NULL,
+    room_name             VARCHAR(160) NOT NULL,
+    brick_room_uri        TEXT         NOT NULL,
+    camera_name           VARCHAR(160) NOT NULL,
+    brick_equipment_uri   TEXT         NOT NULL,
+    brick_equipment_class VARCHAR(128) NOT NULL,
+    brick_point_uri       TEXT         NOT NULL,
+    brick_point_class     VARCHAR(128) NOT NULL,
+    subsystem             VARCHAR(64)  NOT NULL,
+    sensor_id             VARCHAR(160) NOT NULL,
+    time_bucket           TIMESTAMPTZ  NOT NULL,
+    granularity           VARCHAR(16)  NOT NULL CHECK (granularity IN ('HOURLY', 'DAILY')),
+    total_events          INTEGER      NOT NULL DEFAULT 0,
+    fire_count            INTEGER      NOT NULL DEFAULT 0,
+    smoking_count         INTEGER      NOT NULL DEFAULT 0,
+    intrusion_count       INTEGER      NOT NULL DEFAULT 0,
+    crowding_count        INTEGER      NOT NULL DEFAULT 0,
+    loitering_count       INTEGER      NOT NULL DEFAULT 0,
+    illegal_parking_count INTEGER      NOT NULL DEFAULT 0,
+    latest_incident_type  VARCHAR(64),
+    latest_severity       VARCHAR(16),
+    computed_at           TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (site_code, brick_point_uri, sensor_id, time_bucket, granularity)
+);
+
+CREATE INDEX IF NOT EXISTS idx_gold_sicc_va_summary
+    ON smart_building.gold_sicc_va_rollups (site_code, granularity, time_bucket DESC);

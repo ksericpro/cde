@@ -84,6 +84,18 @@ class BronzeLakeWriter:
             content_type="application/gzip",
         )
 
+    def write_sicc_raw_event(self, raw_payload: dict[str, Any], event_time: datetime, event_id: str) -> str:
+        dt_part = event_time.astimezone(timezone.utc).strftime("%Y-%m-%d")
+        safe_id = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in event_id)
+        key = f"building/sicc_va/dt={dt_part}/{safe_id}.json.gz"
+        compressed = gzip.compress(json.dumps(raw_payload, separators=(",", ":")).encode("utf-8"))
+        return self.lake.put_bytes(
+            self.settings.minio_bucket_raw,
+            key,
+            compressed,
+            content_type="application/gzip",
+        )
+
 
 class MemoryStore:
     """In-memory implementation of ontology, kg, raw, silver, and smart_building tables."""
@@ -102,6 +114,9 @@ class MemoryStore:
         self.proscalar_raw: dict[str, dict[str, Any]] = {}
         self.proscalar_silver: list[dict[str, Any]] = []
         self.proscalar_gold: dict[tuple[Any, ...], dict[str, Any]] = {}
+        self.sicc_raw: dict[str, dict[str, Any]] = {}
+        self.sicc_silver: list[dict[str, Any]] = []
+        self.sicc_gold: dict[tuple[Any, ...], dict[str, Any]] = {}
         self.correlations: dict[str, dict[str, Any]] = {}
 
         if ttl_path and ttl_path.exists():
@@ -345,6 +360,65 @@ class MemoryStore:
             r
             for r in rows
             if r["granularity"] == granularity and (not school_id or r["school_id"] == school_id)
+        ]
+        filtered.sort(key=lambda r: (_iso_utc(_parse_dt(r["time_bucket"])), r["sensor_id"]), reverse=True)
+        return filtered
+
+    def insert_sicc_raw(self, record: dict[str, Any]) -> bool:
+        eid = str(record["event_id"])
+        if eid in self.sicc_raw:
+            return False
+        self.sicc_raw[eid] = record
+        return True
+
+    def insert_sicc_silver(self, record: dict[str, Any]) -> None:
+        for existing in self.sicc_silver:
+            if existing["event_id"] == record["event_id"]:
+                return
+        self.sicc_silver.append(record)
+
+    def refresh_sicc_and_correlations(self, window_seconds: int = 900) -> dict[str, int]:
+        from etl.sicc_to_smart_building import (
+            compute_sicc_gold_rollups,
+            correlate_sicc_cross_vertical_events,
+        )
+
+        gold = compute_sicc_gold_rollups(self.sicc_silver)
+        for r in gold:
+            key = (
+                r["site_code"],
+                r["brick_point_uri"],
+                r["sensor_id"],
+                _iso_utc(_parse_dt(r["time_bucket"])),
+                r["granularity"],
+            )
+            self.sicc_gold[key] = r
+
+        corrs = correlate_sicc_cross_vertical_events(
+            sicc_events=self.sicc_silver,
+            power_events=self.silver_events,
+            kg_edges=self.kg_edges,
+            kg_nodes=self.kg_nodes,
+            window_seconds=window_seconds,
+        )
+        for c in corrs:
+            self.correlations[c["correlation_id"]] = c
+        return {"gold_rollups_written": len(gold), "correlations_detected": len(corrs)}
+
+    def query_sicc_gold_rollups(
+        self,
+        *,
+        site_code: str | None = None,
+        granularity: str = "HOURLY",
+    ) -> list[dict[str, Any]]:
+        rows = list(self.sicc_gold.values())
+        if not rows and self.sicc_silver:
+            self.refresh_sicc_and_correlations()
+            rows = list(self.sicc_gold.values())
+        filtered = [
+            r
+            for r in rows
+            if r["granularity"] == granularity and (not site_code or r["site_code"] == site_code)
         ]
         filtered.sort(key=lambda r: (_iso_utc(_parse_dt(r["time_bucket"])), r["sensor_id"]), reverse=True)
         return filtered
@@ -749,6 +823,88 @@ class PostgresStore:
         sql = f"""
             SELECT *
             FROM smart_building.gold_proscalar_telemetry_rollups
+            WHERE {' AND '.join(clauses)}
+            ORDER BY time_bucket DESC, sensor_id ASC
+        """
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            return list(cur.fetchall())
+
+    def insert_sicc_raw(self, record: dict[str, Any]) -> bool:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO raw.sicc_va_events (
+                    event_id, site_name, incident_type, device_name, camera_name,
+                    webhook_id, mode, event_time, s3_object_key, raw_payload,
+                    is_quarantined, quarantine_reason
+                ) VALUES (
+                    %(event_id)s, %(site_name)s, %(incident_type)s, %(device_name)s, %(camera_name)s,
+                    %(webhook_id)s, %(mode)s, %(event_time)s, %(s3_object_key)s, %(raw_payload)s::jsonb,
+                    %(is_quarantined)s, %(quarantine_reason)s
+                )
+                ON CONFLICT (event_id) DO NOTHING
+                RETURNING raw_id
+                """,
+                {**record, "raw_payload": json.dumps(record["raw_payload"])},
+            )
+            inserted = cur.fetchone() is not None
+            conn.commit()
+            return inserted
+
+    def insert_sicc_silver(self, record: dict[str, Any]) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO silver.fact_sicc_va_events (
+                    event_id, site_code, site_name, sensor_id, camera_name, device_name,
+                    incident_type, event_category, severity, mode, event_time,
+                    building_id, building_name, level, room_name, equipment_name,
+                    brick_building_uri, brick_room_uri, brick_equipment_uri, brick_equipment_class,
+                    brick_point_uri, brick_point_class, subsystem
+                ) VALUES (
+                    %(event_id)s, %(site_code)s, %(site_name)s, %(sensor_id)s, %(camera_name)s, %(device_name)s,
+                    %(incident_type)s, %(event_category)s, %(severity)s, %(mode)s, %(event_time)s,
+                    %(building_id)s, %(building_name)s, %(level)s, %(room_name)s, %(equipment_name)s,
+                    %(brick_building_uri)s, %(brick_room_uri)s, %(brick_equipment_uri)s, %(brick_equipment_class)s,
+                    %(brick_point_uri)s, %(brick_point_class)s, %(subsystem)s
+                )
+                ON CONFLICT (event_id) DO NOTHING
+                """,
+                record,
+            )
+            conn.commit()
+
+    def refresh_sicc_and_correlations(
+        self,
+        *,
+        lake: Any | None = None,
+        bucket_publish: str = "lake-publish",
+        window_seconds: int = 900,
+    ) -> dict[str, Any]:
+        from etl.sicc_to_smart_building import sync_sicc_and_correlations_postgres
+
+        return sync_sicc_and_correlations_postgres(
+            database_url=self.database_url,
+            lake=lake,
+            bucket_publish=bucket_publish,
+            window_seconds=window_seconds,
+        )
+
+    def query_sicc_gold_rollups(
+        self,
+        *,
+        site_code: str | None = None,
+        granularity: str = "HOURLY",
+    ) -> list[dict[str, Any]]:
+        clauses = ["granularity = %s"]
+        params: list[Any] = [granularity]
+        if site_code:
+            clauses.append("site_code = %s")
+            params.append(site_code)
+        sql = f"""
+            SELECT *
+            FROM smart_building.gold_sicc_va_rollups
             WHERE {' AND '.join(clauses)}
             ORDER BY time_bucket DESC, sensor_id ASC
         """

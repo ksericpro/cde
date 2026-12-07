@@ -1,0 +1,539 @@
+@prefix brick: <https://brickschema.org/schema/Brick#> .
+@prefix ref:   <https://brickschema.org/schema/Brick/ref#> .
+@prefix cde:   <https://cde.somesolutions.xyz/schema/building#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl:   <http://www.w3.org/2002/07/owl#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+
+# =============================================================================
+# CDE Building Vertical (Phase 5) — SICC (SOV @ 38ALT) Video Analytics Brick Model
+#
+# Zero changes to existing SICC Kong VA (/va/sov-38alt-*) -> iMOPS -> Digital Twin!
+# Models all 21 production SICC Video Analytics triggers across 18 physical
+# brick:Surveillance_Camera units, full SOV 38ALT spatial hierarchy (L1..L6,
+# Rooftop & Exterior Perimeter), and electrical/NVR FEEDS topology:
+#   SOV-DB-L1 (Breaker_Panel) -> SOV-NVR-01 (Network_Video_Recorder) -> 18 Cameras
+# =============================================================================
+
+<urn:brick:ontology:cde:SICC_VA> a owl:Ontology ;
+    rdfs:label "CDE SICC (SOV @ 38ALT) Video Analytics Brick Model" ;
+    owl:versionInfo "1.4.0" .
+
+# -----------------------------------------------------------------------------
+# 1. Spatial Hierarchy — SOV @ 38ALT (Site -> Building -> Floors/Areas -> Zones)
+# -----------------------------------------------------------------------------
+
+<urn:brick:site:SOV_38ALT> a brick:Site ;
+    rdfs:label "SOV @ 38ALT" ;
+    cde:schoolId "SOV_38ALT" ;
+    brick:hasPart <urn:brick:site:SOV_38ALT:building:Main_Building> .
+
+<urn:brick:site:SOV_38ALT:building:Main_Building> a brick:Building ;
+    rdfs:label "SOV 38ALT Main Building" ;
+    cde:buildingId "Main_Building" ;
+    brick:hasPart <urn:brick:site:SOV_38ALT:floor:Level_1>,
+                  <urn:brick:site:SOV_38ALT:floor:Level_2>,
+                  <urn:brick:site:SOV_38ALT:floor:Level_3>,
+                  <urn:brick:site:SOV_38ALT:floor:Level_4>,
+                  <urn:brick:site:SOV_38ALT:floor:Level_5>,
+                  <urn:brick:site:SOV_38ALT:floor:Level_6>,
+                  <urn:brick:site:SOV_38ALT:floor:Roof_Top>,
+                  <urn:brick:site:SOV_38ALT:floor:Exterior_Perimeter> .
+
+# Levels & Exterior Tiers
+<urn:brick:site:SOV_38ALT:floor:Level_1> a brick:Floor ;
+    rdfs:label "Level 1" ;
+    cde:level "1" ;
+    brick:hasPart <urn:brick:site:SOV_38ALT:room:L1_Lift_Lobby>,
+                  <urn:brick:site:SOV_38ALT:room:Electrical_Server_Room_L1> .
+
+<urn:brick:site:SOV_38ALT:floor:Level_2> a brick:Floor ;
+    rdfs:label "Level 2" ;
+    cde:level "2" ;
+    brick:hasPart <urn:brick:site:SOV_38ALT:room:L2_Lift_Lobby>,
+                  <urn:brick:site:SOV_38ALT:room:L2_Main_Lobby>,
+                  <urn:brick:site:SOV_38ALT:room:L2_Reception> .
+
+<urn:brick:site:SOV_38ALT:floor:Level_3> a brick:Floor ;
+    rdfs:label "Level 3" ;
+    cde:level "3" ;
+    brick:hasPart <urn:brick:site:SOV_38ALT:room:L3_Lift_Lobby> .
+
+<urn:brick:site:SOV_38ALT:floor:Level_4> a brick:Floor ;
+    rdfs:label "Level 4" ;
+    cde:level "4" ;
+    brick:hasPart <urn:brick:site:SOV_38ALT:room:L4_ICC_1>,
+                  <urn:brick:site:SOV_38ALT:room:L4_Lift_Lobby>,
+                  <urn:brick:site:SOV_38ALT:room:L4_Corridor_War_Room>,
+                  <urn:brick:site:SOV_38ALT:room:L4_Interlock> .
+
+<urn:brick:site:SOV_38ALT:floor:Level_5> a brick:Floor ;
+    rdfs:label "Level 5" ;
+    cde:level "5" ;
+    brick:hasPart <urn:brick:site:SOV_38ALT:room:L5_Corridor>,
+                  <urn:brick:site:SOV_38ALT:room:L5_Cyber_Room_Corridor> .
+
+<urn:brick:site:SOV_38ALT:floor:Level_6> a brick:Floor ;
+    rdfs:label "Level 6" ;
+    cde:level "6" ;
+    brick:hasPart <urn:brick:site:SOV_38ALT:room:L6_Lift_Lobby> .
+
+<urn:brick:site:SOV_38ALT:floor:Roof_Top> a brick:Rooftop ;
+    rdfs:label "Roof Top" ;
+    cde:level "RF" ;
+    brick:hasPart <urn:brick:site:SOV_38ALT:room:Roof_Top_Deck> .
+
+<urn:brick:site:SOV_38ALT:floor:Exterior_Perimeter> a brick:Outdoor_Area ;
+    rdfs:label "Exterior Perimeter" ;
+    cde:level "EXT" ;
+    brick:hasPart <urn:brick:site:SOV_38ALT:room:Main_Gate_Entrance>,
+                  <urn:brick:site:SOV_38ALT:room:Side_Fencing_Zone>,
+                  <urn:brick:site:SOV_38ALT:room:Carpark_Lot_1>,
+                  <urn:brick:site:SOV_38ALT:room:Main_Road_Perimeter> .
+
+# Rooms, Lobbies, Hallways & Outdoor Zones
+<urn:brick:site:SOV_38ALT:room:Electrical_Server_Room_L1> a brick:Room ;
+    rdfs:label "L1 Electrical & Security Server Room" ;
+    cde:roomId "Electrical_Server_Room_L1" .
+
+<urn:brick:site:SOV_38ALT:room:L1_Lift_Lobby> a brick:Lobby ;
+    rdfs:label "L1 Lift Lobby" ;
+    cde:roomId "L1_Lift_Lobby" .
+
+<urn:brick:site:SOV_38ALT:room:L2_Lift_Lobby> a brick:Lobby ;
+    rdfs:label "L2 Lift Lobby" ;
+    cde:roomId "L2_Lift_Lobby" .
+
+<urn:brick:site:SOV_38ALT:room:L2_Main_Lobby> a brick:Lobby ;
+    rdfs:label "L2 Main Lobby" ;
+    cde:roomId "L2_Main_Lobby" .
+
+<urn:brick:site:SOV_38ALT:room:L2_Reception> a brick:Lobby ;
+    rdfs:label "L2 Reception" ;
+    cde:roomId "L2_Reception" .
+
+<urn:brick:site:SOV_38ALT:room:L3_Lift_Lobby> a brick:Lobby ;
+    rdfs:label "L3 Lift Lobby" ;
+    cde:roomId "L3_Lift_Lobby" .
+
+<urn:brick:site:SOV_38ALT:room:L4_ICC_1> a brick:Room ;
+    rdfs:label "L4 ICC 1" ;
+    cde:roomId "L4_ICC_1" .
+
+<urn:brick:site:SOV_38ALT:room:L4_Lift_Lobby> a brick:Lobby ;
+    rdfs:label "L4 Lift Lobby" ;
+    cde:roomId "L4_Lift_Lobby" .
+
+<urn:brick:site:SOV_38ALT:room:L4_Corridor_War_Room> a brick:Hallway ;
+    rdfs:label "L4 Corridor o/s War Room" ;
+    cde:roomId "L4_Corridor_War_Room" .
+
+<urn:brick:site:SOV_38ALT:room:L4_Interlock> a brick:Room ;
+    rdfs:label "L4 Interlock" ;
+    cde:roomId "L4_Interlock" .
+
+<urn:brick:site:SOV_38ALT:room:L5_Corridor> a brick:Hallway ;
+    rdfs:label "L5 Corridor" ;
+    cde:roomId "L5_Corridor" .
+
+<urn:brick:site:SOV_38ALT:room:L5_Cyber_Room_Corridor> a brick:Hallway ;
+    rdfs:label "L5 o/s Cyber Room" ;
+    cde:roomId "L5_Cyber_Room_Corridor" .
+
+<urn:brick:site:SOV_38ALT:room:L6_Lift_Lobby> a brick:Lobby ;
+    rdfs:label "L6 Lift Lobby" ;
+    cde:roomId "L6_Lift_Lobby" .
+
+<urn:brick:site:SOV_38ALT:room:Roof_Top_Deck> a brick:Outdoor_Area ;
+    rdfs:label "Roof Top" ;
+    cde:roomId "Roof_Top_Deck" .
+
+<urn:brick:site:SOV_38ALT:room:Main_Gate_Entrance> a brick:Entrance ;
+    rdfs:label "Main Gate" ;
+    cde:roomId "Main_Gate_Entrance" .
+
+<urn:brick:site:SOV_38ALT:room:Side_Fencing_Zone> a brick:Outdoor_Area ;
+    rdfs:label "Side Fencing" ;
+    cde:roomId "Side_Fencing_Zone" .
+
+<urn:brick:site:SOV_38ALT:room:Carpark_Lot_1> a brick:Parking_Space ;
+    rdfs:label "Carpark Lot 1" ;
+    cde:roomId "Carpark_Lot_1" .
+
+<urn:brick:site:SOV_38ALT:room:Main_Road_Perimeter> a brick:Outdoor_Area ;
+    rdfs:label "Main Road" ;
+    cde:roomId "Main_Road_Perimeter" .
+
+# -----------------------------------------------------------------------------
+# 2. Power & NVR Backbone Topology (SOV-DB-L1 -> SOV-NVR-01 -> 18 Cameras)
+# -----------------------------------------------------------------------------
+
+<urn:brick:site:SOV_38ALT:equip:SOV-DB-L1> a brick:Breaker_Panel ;
+    rdfs:label "SOV-DB-L1" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:Electrical_Server_Room_L1> ;
+    brick:feeds <urn:brick:site:SOV_38ALT:equip:SOV-NVR-01> .
+
+<urn:brick:site:SOV_38ALT:point:SENSOR-SOV-DB-L1_Power_Alarm> a brick:Power_Alarm ;
+    rdfs:label "SOV-DB-L1 Power Loss Alarm" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:SOV-DB-L1> ;
+    cde:subsystem "power" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "SENSOR-SOV-DB-L1" ;
+        cde:fieldName "alert_type"
+    ] .
+
+<urn:brick:site:SOV_38ALT:equip:SOV-NVR-01> a brick:Network_Video_Recorder ;
+    rdfs:label "SOV 38ALT NVR & PoE Switch 01" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:Electrical_Server_Room_L1> ;
+    brick:feeds <urn:brick:site:SOV_38ALT:equip:CAM-L4_ICC_1>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-L4_Lift_Lobby>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-Main_Gate>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-Carpark_Lot_1>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-L1_Lift_Lobby>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-L4_Corridor_War_Room>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-L4_Interlock>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-L5_Corridor>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-Side_Fencing>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-Roof_Top>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-L2_Lift_Lobby>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-L3_Lift_Lobby>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-L2_Main_Lobby>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-L2_Reception>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-Main_Road>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-L6_Lift_Lobby>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-L5_Cyber_Room>,
+                <urn:brick:site:SOV_38ALT:equip:CAM-Main_Gate_Perimeter> .
+
+# -----------------------------------------------------------------------------
+# 3. 18 Physical Surveillance Cameras (brick:Surveillance_Camera)
+# -----------------------------------------------------------------------------
+
+<urn:brick:site:SOV_38ALT:equip:CAM-L4_ICC_1> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT L4 ICC 1" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:L4_ICC_1> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-L4_Lift_Lobby> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT L4 Lift Lobby" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:L4_Lift_Lobby> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-Main_Gate> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT Main Gate" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:Main_Gate_Entrance> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-Carpark_Lot_1> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT Carpark Lot 1" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:Carpark_Lot_1> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-L1_Lift_Lobby> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT L1 Lift Lobby" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:L1_Lift_Lobby> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-L4_Corridor_War_Room> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT L4 Corridor o/s War Room" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:L4_Corridor_War_Room> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-L4_Interlock> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT L4 Interlock" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:L4_Interlock> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-L5_Corridor> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT L5 Corridor" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:L5_Corridor> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-Side_Fencing> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT Side Fencing" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:Side_Fencing_Zone> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-Roof_Top> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT Roof Top" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:Roof_Top_Deck> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-L2_Lift_Lobby> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT L2 Lift Lobby" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:L2_Lift_Lobby> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-L3_Lift_Lobby> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT L3 Lift Lobby" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:L3_Lift_Lobby> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-L2_Main_Lobby> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT L2 Main Lobby" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:L2_Main_Lobby> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-L2_Reception> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT L2 Reception" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:L2_Reception> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-Main_Road> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT Main Road" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:Main_Road_Perimeter> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-L6_Lift_Lobby> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT L6 Lift Lobby" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:L6_Lift_Lobby> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-L5_Cyber_Room> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT L5 o/s Cyber Room" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:L5_Cyber_Room_Corridor> .
+
+<urn:brick:site:SOV_38ALT:equip:CAM-Main_Gate_Perimeter> a brick:Surveillance_Camera ;
+    rdfs:label "SOV 38ALT Main Gate Perimeter" ;
+    brick:hasLocation <urn:brick:site:SOV_38ALT:room:Main_Gate_Entrance> .
+
+# -----------------------------------------------------------------------------
+# 4. All 21 Production SICC Video Analytics Points (bound via webhook ID)
+# -----------------------------------------------------------------------------
+
+# 1. L4 ICC 1 — CROWDING
+<urn:brick:site:SOV_38ALT:point:crowding_sov_38alt_l4_icc_1> a brick:Occupancy_Status ;
+    rdfs:label "SOV 38ALT L4 ICC 1 VA CROWDING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-L4_ICC_1> ;
+    cde:subsystem "sicc_va_occupancy" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "crowding_sov_38alt_l4_icc_1" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 2. L4 Lift Lobby — LOITERING
+<urn:brick:site:SOV_38ALT:point:loitering_sov_38alt_l4_lift_lobby> a brick:Alarm ;
+    rdfs:label "SOV 38ALT L4 LIFT LOBBY VA LOITERING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-L4_Lift_Lobby> ;
+    cde:subsystem "sicc_va_security" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "loitering_sov_38alt_l4_lift_lobby" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 3. Main Gate — SMOKING
+<urn:brick:site:SOV_38ALT:point:smoking_sov_38alt_main_gate> a brick:Smoke_Detection_Alarm ;
+    rdfs:label "SOV 38ALT Main Gate VA SMOKING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-Main_Gate> ;
+    cde:subsystem "sicc_va_safety" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "smoking_sov_38alt_main_gate" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 4. Main Gate — FIRE
+<urn:brick:site:SOV_38ALT:point:fire_sov_38alt_main_gate> a brick:Fire_Alarm ;
+    rdfs:label "SOV 38ALT Main Gate VA FIRE" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-Main_Gate> ;
+    cde:subsystem "sicc_va_safety" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "fire_sov_38alt_main_gate" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 5. Carpark Lot 1 — ILLEGAL_PARKING
+<urn:brick:site:SOV_38ALT:point:illegal_parking_sov_38alt_carpark_lot_1> a brick:Alarm ;
+    rdfs:label "SOV 38ALT Carpark Lot 1 VA ILLEGAL PARKING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-Carpark_Lot_1> ;
+    cde:subsystem "sicc_va_traffic" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "illegal_parking_sov_38alt_carpark_lot_1" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 6. L1 Lift Lobby — LOITERING
+<urn:brick:site:SOV_38ALT:point:loitering_sov_38alt_l1_lift_lobby> a brick:Alarm ;
+    rdfs:label "SOV 38ALT L1 Lift Lobby VA LOITERING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-L1_Lift_Lobby> ;
+    cde:subsystem "sicc_va_security" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "loitering_sov_38alt_l1_lift_lobby" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 7. L4 Corridor o/s War Room — LOITERING
+<urn:brick:site:SOV_38ALT:point:loitering_sov_38alt_l4_corridor_o_s_war_room> a brick:Alarm ;
+    rdfs:label "SOV 38ALT L4 Corridor o/s War Room VA LOITERING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-L4_Corridor_War_Room> ;
+    cde:subsystem "sicc_va_security" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "loitering_sov_38alt_l4_corridor_o_s_war_room" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 8. L4 Interlock — LOITERING
+<urn:brick:site:SOV_38ALT:point:loitering_sov_38alt_l4_interlock> a brick:Alarm ;
+    rdfs:label "SOV 38ALT L4 Interlock VA LOITERING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-L4_Interlock> ;
+    cde:subsystem "sicc_va_security" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "loitering_sov_38alt_l4_interlock" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 9. L5 Corridor — LOITERING
+<urn:brick:site:SOV_38ALT:point:loitering_sov_38alt_l5_corridor> a brick:Alarm ;
+    rdfs:label "SOV 38ALT L5 Corridor VA LOITERING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-L5_Corridor> ;
+    cde:subsystem "sicc_va_security" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "loitering_sov_38alt_l5_corridor" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 10. Side Fencing — INTRUSION
+<urn:brick:site:SOV_38ALT:point:intrusion_sov_38alt_side_fencing> a brick:Emergency_Alarm ;
+    rdfs:label "SOV 38ALT Side Fencing VA INTRUSION" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-Side_Fencing> ;
+    cde:subsystem "sicc_va_perimeter" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "intrusion_sov_38alt_side_fencing" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 11. Side Fencing — SMOKING
+<urn:brick:site:SOV_38ALT:point:smoking_sov_38alt_side_fencing> a brick:Smoke_Detection_Alarm ;
+    rdfs:label "SOV 38ALT Side Fencing VA SMOKING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-Side_Fencing> ;
+    cde:subsystem "sicc_va_safety" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "smoking_sov_38alt_side_fencing" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 12. Side Fencing — FIRE
+<urn:brick:site:SOV_38ALT:point:fire_sov_38alt_side_fencing> a brick:Fire_Alarm ;
+    rdfs:label "SOV 38ALT Side Fencing VA FIRE" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-Side_Fencing> ;
+    cde:subsystem "sicc_va_safety" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "fire_sov_38alt_side_fencing" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 13. Roof Top — LOITERING
+<urn:brick:site:SOV_38ALT:point:loitering_sov_38alt_roof_top> a brick:Alarm ;
+    rdfs:label "SOV 38ALT Roof Top VA LOITERING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-Roof_Top> ;
+    cde:subsystem "sicc_va_security" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "loitering_sov_38alt_roof_top" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 14. L2 Lift Lobby — LOITERING
+<urn:brick:site:SOV_38ALT:point:loitering_sov_38alt_l2_lift_lobby> a brick:Alarm ;
+    rdfs:label "SOV 38ALT L2 Lift Lobby VA LOITERING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-L2_Lift_Lobby> ;
+    cde:subsystem "sicc_va_security" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "loitering_sov_38alt_l2_lift_lobby" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 15. L3 Lift Lobby — LOITERING
+<urn:brick:site:SOV_38ALT:point:loitering_sov_38alt_l3_lift_lobby> a brick:Alarm ;
+    rdfs:label "SOV_38ALT_L3_Lift_Lobby VA LOITERING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-L3_Lift_Lobby> ;
+    cde:subsystem "sicc_va_security" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "loitering_sov_38alt_l3_lift_lobby" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 16. L2 Main Lobby — LOITERING
+<urn:brick:site:SOV_38ALT:point:loitering_sov_38alt_l2_main_lobby> a brick:Alarm ;
+    rdfs:label "SOV 38ALT L2 Main Lobby VA LOITERING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-L2_Main_Lobby> ;
+    cde:subsystem "sicc_va_security" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "loitering_sov_38alt_l2_main_lobby" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 17. L2 Reception — LOITERING
+<urn:brick:site:SOV_38ALT:point:loitering_sov_38alt_l2_reception> a brick:Alarm ;
+    rdfs:label "SOV_38ALT_L2_Reception VA LOITERING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-L2_Reception> ;
+    cde:subsystem "sicc_va_security" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "loitering_sov_38alt_l2_reception" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 18. Main Road — LOITERING
+<urn:brick:site:SOV_38ALT:point:loitering_sov_38alt_main_road> a brick:Alarm ;
+    rdfs:label "SOV 38ALT Main Road VA LOITERING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-Main_Road> ;
+    cde:subsystem "sicc_va_perimeter" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "loitering_sov_38alt_main_road" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 19. L6 Lift Lobby — LOITERING
+<urn:brick:site:SOV_38ALT:point:loitering_sov_38alt_l6_lift_lobby> a brick:Alarm ;
+    rdfs:label "SOV 38ALT L6 Lift Lobby VA LOITERING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-L6_Lift_Lobby> ;
+    cde:subsystem "sicc_va_security" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "loitering_sov_38alt_l6_lift_lobby" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 20. L5 o/s Cyber Room — LOITERING
+<urn:brick:site:SOV_38ALT:point:loitering_sov_38alt_l5_o_s_cyber_room> a brick:Alarm ;
+    rdfs:label "SOV 38ALT L5 o/s Cyber Room VA LOITERING" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-L5_Cyber_Room> ;
+    cde:subsystem "sicc_va_security" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "loitering_sov_38alt_l5_o_s_cyber_room" ;
+        cde:fieldName "incidentType"
+    ] .
+
+# 21. Main Gate Perimeter — INTRUSION
+<urn:brick:site:SOV_38ALT:point:intrusion_sov_38alt_main_gate_perimeter> a brick:Emergency_Alarm ;
+    rdfs:label "SOV 38ALT Main Gate Perimeter VA INTRUSION" ;
+    brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-Main_Gate_Perimeter> ;
+    cde:subsystem "sicc_va_perimeter" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "intrusion_sov_38alt_main_gate_perimeter" ;
+        cde:fieldName "incidentType"
+    ] .

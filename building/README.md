@@ -1,6 +1,6 @@
 # CDE Building Vertical — Brick Ontology, Knowledge Graph & Power Monitoring Pipeline
 
-Implements the Building Vertical semantic layer (`ontology` + `kg`), Medallion Data Lakehouse (`raw` → `silver` → `smart_building`), Standard Webhooks CloudEvents 1.0 API, Polars/DuckDB ETL, Optergy P864 BACnet Brick enrichment, Proscalar Access Control & Fire Brick + cross-vertical root-cause correlation, and Postman v2.1 test suite (19 requests).
+Implements the Building Vertical semantic layer (`ontology` + `kg`), Medallion Data Lakehouse (`raw` → `silver` → `smart_building`), Standard Webhooks CloudEvents 1.0 API, Polars/DuckDB ETL, Optergy P864 BACnet Brick enrichment, Proscalar Access Control & Fire Brick, SICC (`SOV @ 38ALT`) Video Analytics Brick + cross-vertical root-cause correlation, and Postman v2.1 test suite (24 requests).
 
 ![Common Data Environment (CDE) — Unified Multi-Vertical, Brick Ontology & Medallion Lakehouse Architecture](../presentation/2.%20CDE%20Unified%20Multi-Vertical%20Brick%20Ontology%20Architecture.png)
 
@@ -12,6 +12,7 @@ building/
 │   ├── building_schema.ttl            # Brick Schema single source of truth (SCH042 Power)
 │   ├── optergy_bacnet.ttl             # Phase 3A: MITEC Optergy P864 BACnet (12 points)
 │   ├── proscalar_access_fire.ttl      # Phase 4: Proscalar Access & Fire (6 points + FEEDS edges)
+│   ├── sicc_video_analytics.ttl       # Phase 5: SICC SOV @ 38ALT (18 cameras, 21 VA points + NVR/Power FEEDS)
 │   └── brick_shacl_shapes.ttl         # Custom CDE SHACL validation constraints
 ├── scripts/
 │   ├── validate_brick.py              # Brick built-in + CDE SHACL & disjointness validator
@@ -30,9 +31,10 @@ building/
 │   ├── bronze_to_silver.py            # Polars deduplication, Brick join & quarantine routing
 │   ├── silver_to_gold.py              # DuckDB/Polars hourly/daily rollups + cross-bucket downtime
 │   ├── bacnet_to_smart_building.py    # Phase 3A: Optergy P864 BACnet -> Brick Gold rollups
-│   └── proscalar_to_smart_building.py # Phase 4: Proscalar Access/Fire -> Gold + Cross-Vertical KG Correlation
+│   ├── proscalar_to_smart_building.py # Phase 4: Proscalar Access/Fire -> Gold + Cross-Vertical KG Correlation
+│   └── sicc_to_smart_building.py      # Phase 5: SICC SOV @ 38ALT VA -> Gold + Same-Zone & Power-to-CCTV Correlation
 ├── postman/
-│   ├── CDE_Brick_Pipeline.postman_collection.json   # 19 requests (Power + BACnet + Proscalar)
+│   ├── CDE_Brick_Pipeline.postman_collection.json   # 24 requests (Power + BACnet + Proscalar + SICC VA)
 │   ├── CDE_Local.postman_environment.json
 │   └── CDE_Kong_Gateway.postman_environment.json
 ├── samples/
@@ -78,17 +80,17 @@ Run from `c:\Projects\cde` in PowerShell:
 .\building\scripts\deploy_building.ps1 -EnableMqtt
 ```
 
-Then import `building/postman/CDE_Kong_Gateway.postman_environment.json` into Postman, select **CDE Building Vertical — Kong Gateway (:8088)**, and run all 19 requests (Power, Optergy BACnet & Proscalar Access/Fire) through Kong into live PostgreSQL + MinIO + Redis!
+Then import `building/postman/CDE_Kong_Gateway.postman_environment.json` into Postman, select **CDE Building Vertical — Kong Gateway (:8088)**, and run all 24 requests (Power, Optergy BACnet, Proscalar Access/Fire & SICC Video Analytics) through Kong into live PostgreSQL + MinIO + Redis!
 
 ## Implementation Status & Roadmap
 
 - ✅ **Phase 1 — Core & Power Monitoring:** Brick `.ttl` + SHACL, `ontology`/`kg`/`raw`/`silver`/`smart_building` DDL, FastAPI + Standard Webhooks + Polars/DuckDB ETL.
 - ✅ **Phase 2 — Live Infrastructure & Grafana BI:** Docker `cde-building-api` (`:8095`), Kong Gateway (`/v1/*`), Mosquitto Dynamic Security ACLs, Redis Streams bridge, Grafana dashboard (`cde-smart-building-datamart`).
 - ✅ **Phase 3A — Optergy P864 BACnet Brick Onboarding:** `optergy_bacnet.ttl` (12 MITEC points) + `etl/bacnet_to_smart_building.py` + `smart_building.gold_bacnet_telemetry_rollups`.
-- ✅ **Phase 4 — Proscalar Access Control & Fire Brick + Cross-Vertical Correlation:** `proscalar_access_fire.ttl` (6 Proscalar points + `DB-2A FEEDS` edges, 19 sensors / 43 KG nodes / 71 KG edges total), `etl/proscalar_to_smart_building.py`, `GET /v1/kg/correlations`, Postman #15–#19, Grafana Panels 15–16 (`11/11` pytest passing).
-- 🔜 **Phase 5 — SICC Video Analytics (VA) Brick & KG Onboarding *(Planned)*:** `sicc_video_analytics.ttl` for all 21 SOV 38ALT VA camera analytics (`brick:Surveillance_Camera`, `Fire_Alarm`, `Smoke_Detection_Alarm`, `Occupancy_Status`, `Emergency_Alarm`, `Alarm`), additive `POST /v1/sicc/events` → `smart_building.gold_sicc_va_rollups` (zero impact on Kong → iMOPS → Digital Twin), and cross-vertical CCTV/Fire/Access/Power correlation.
+- ✅ **Phase 4 — Proscalar Access Control & Fire Brick + Cross-Vertical Correlation:** `proscalar_access_fire.ttl` (6 Proscalar points + `DB-2A FEEDS` edges), `etl/proscalar_to_smart_building.py`, `GET /v1/kg/correlations`, Postman #15–#19, Grafana Panels 15–16.
+- ✅ **Phase 5 — SICC Video Analytics (VA) Brick & KG Onboarding:** `sicc_video_analytics.ttl` (18 `brick:Surveillance_Camera` units, all 21 SOV 38ALT VA points + `SOV-DB-L1 -> SOV-NVR-01 -> 18 Cameras` topology; **41 sensors / 113 KG nodes / 181 KG edges total**), `etl/sicc_to_smart_building.py`, `POST /v1/sicc/events`, `GET /v1/datamart/sicc/SOV_38ALT/summary`, Kong `/v1/sicc` route, Postman #20–#24, Grafana Panels 17–18 (`12/12` pytest passing).
 - 🔜 **Phase 3B — Additional BMS Disciplines *(On-Demand)*:** HVAC, Water, and Lighting `.ttl` models under `building/ontology/` as vendor hardware becomes available.
 
 ## Full End-to-End Verification Runbook
 
-See **[VERIFICATION_GUIDE.md](file:///c:/Projects/cde/building/VERIFICATION_GUIDE.md)** for the complete step-by-step verification checklist across Brick SHACL, Kong/Postman (19 requests), Optergy BACnet & Proscalar → Brick ETL, PostgreSQL (`ontology`, `kg`, `raw`, `silver`, `smart_building`), MinIO Parquet inspection, Redis Streams, Mosquitto MQTT, and Grafana (`:3000/d/cde-smart-building-datamart`).
+See **[VERIFICATION_GUIDE.md](file:///c:/Projects/cde/building/VERIFICATION_GUIDE.md)** for the complete step-by-step verification checklist across Brick SHACL, Kong/Postman (24 requests), Optergy BACnet, Proscalar & SICC VA → Brick ETL, PostgreSQL (`ontology`, `kg`, `raw`, `silver`, `smart_building`), MinIO Parquet inspection, Redis Streams, Mosquitto MQTT, and Grafana (`:3000/d/cde-smart-building-datamart`).

@@ -58,11 +58,20 @@ WHERE {
                   brick:hasPart ?floor_uri .
     OPTIONAL { ?building_uri cde:buildingId ?building_id . }
 
-    ?floor_uri a brick:Floor ;
+    VALUES ?floor_class { brick:Floor brick:Rooftop brick:Outdoor_Area }
+    ?floor_uri a ?floor_class ;
                brick:hasPart ?room_uri .
     OPTIONAL { ?floor_uri cde:level ?level . }
 
-    ?room_uri a brick:Room ;
+    VALUES ?room_class {
+        brick:Room
+        brick:Lobby
+        brick:Hallway
+        brick:Parking_Space
+        brick:Entrance
+        brick:Outdoor_Area
+    }
+    ?room_uri a ?room_class ;
               rdfs:label ?room_name .
     OPTIONAL { ?room_uri cde:roomId ?room_id . }
 
@@ -92,7 +101,19 @@ RELATION_MAP = {
     str(BRICK.isPointOf): "IS_POINT_OF",
 }
 
-SPATIAL_TYPES = {"Site", "Building", "Floor", "Room", "Zone"}
+SPATIAL_TYPES = {
+    "Site",
+    "Building",
+    "Floor",
+    "Rooftop",
+    "Outdoor_Area",
+    "Room",
+    "Lobby",
+    "Hallway",
+    "Parking_Space",
+    "Entrance",
+    "Zone",
+}
 POINT_TYPES = {
     "Power_Alarm",
     "Status",
@@ -109,9 +130,12 @@ POINT_TYPES = {
     "Air_Quality_Sensor",
     "Motion_Sensor",
     "Occupancy_Sensor",
+    "Occupancy_Status",
     "Water_Alarm",
     "Leak_Alarm",
     "Fire_Alarm",
+    "Smoke_Detection_Alarm",
+    "Smoke_Alarm",
     "Emergency_Alarm",
     "Emergency_Push_Button_Status",
     "Lockout_Status",
