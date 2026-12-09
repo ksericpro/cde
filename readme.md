@@ -21,7 +21,8 @@ The **Common Data Environment (CDE)** (evolving into **`dat-shift AI`**) is an e
 | **[`MQ/`](file:///c:/Projects/cde/MQ)** | **CDE Message Queue** (Eclipse Mosquitto 2 + Cedalo Management Center 2.6.4) | • [MQ/readme.md](file:///c:/Projects/cde/MQ/readme.md)<br>• [MQ/production_mq_manual.md](file:///c:/Projects/cde/MQ/production_mq_manual.md)<br>• [MQ/quickstart.md](file:///c:/Projects/cde/MQ/quickstart.md) |
 | **[`portal/`](file:///c:/Projects/cde/portal)** | **Unified CDE / `dat-shift AI` Master Portal** (Service Launchpad, Workspace & Live Health Matrix) | • [portal/readme.md](file:///c:/Projects/cde/portal/readme.md)<br>• [portal/scripts/deploy_portal.sh](file:///c:/Projects/cde/portal/scripts/deploy_portal.sh)<br>• [portal/scripts/deploy_portal.ps1](file:///c:/Projects/cde/portal/scripts/deploy_portal.ps1) |
 | **[`grafana/`](file:///c:/Projects/cde/grafana)** | **Grafana + Prometheus + cAdvisor + Node Exporter** Monitoring & Gold BI Dashboards | • [grafana/readme.md](file:///c:/Projects/cde/grafana/readme.md)<br>• [Grafana & Prometheus Setup Guide](file:///c:/Projects/cde/grafana/docs/Grafana_Prometheus_Monitoring_Setup.md) |
-| **[`elk/`](file:///c:/Projects/cde/elk)** | **Elasticsearch + Logstash + Kibana + Filebeat** Centralized Log Analytics | • [elk/readme.md](file:///c:/Projects/cde/elk/readme.md) |
+| **[`elk/`](file:///c:/Projects/cde/elk)** | **Elasticsearch + Logstash (Multi-Pipeline) + Kibana + Filebeat** Centralized Logging & CR2 SIEM Normalizer | • [elk/readme.md](file:///c:/Projects/cde/elk/readme.md)<br>• [CR2 Integration Plan](file:///c:/Projects/cde/connectors/CR2_SIEM_INTEGRATION_PLAN.md) |
+| **[`connectors/`](file:///c:/Projects/cde/connectors)** | **CR2 SIEM Kafka Connector** (`SASL_SSL` / `SCRAM-SHA-512`, Pydantic Validator, Secret Guard & 25 Masked Samples) | • [connectors/readme.md](file:///c:/Projects/cde/connectors/readme.md)<br>• [CR2 Integration Plan](file:///c:/Projects/cde/connectors/CR2_SIEM_INTEGRATION_PLAN.md) |
 | **[`docs/`](file:///c:/Projects/cde/docs)** | **Architecture Specifications & `dat-shift AI` Roadmap** | • [docs/bacnet-integrate-setup.md](file:///c:/Projects/cde/docs/bacnet-integrate-setup.md)<br>• [docs/predictive + cognitive.md](file:///c:/Projects/cde/docs/predictive%20+%20cognitive.md)<br>• [docs/development_plan.md](file:///c:/Projects/cde/docs/development_plan.md) |
 
 ---
@@ -142,9 +143,22 @@ Full guides: **[building/README.md](file:///c:/Projects/cde/building/README.md)*
   .\apigw\scripts\setup_building_power.ps1
   .\MQ\scripts\setup_building_power_acl.ps1
 
-  # Run automated validation & pytest suite (12 tests):
+  # Run automated validation & pytest suite (13 tests):
   uv run --project building pytest -v
   ```
+
+---
+
+### 4.6 Pipeline 6: Centralized ELK Observability & CR2 SIEM Kafka Integration (`elk/` + `connectors/`)
+Full guides: **[elk/readme.md](file:///c:/Projects/cde/elk/readme.md)**, **[connectors/readme.md](file:///c:/Projects/cde/connectors/readme.md)**, and **[CR2_SIEM_INTEGRATION_PLAN.md](file:///c:/Projects/cde/connectors/CR2_SIEM_INTEGRATION_PLAN.md)**
+
+![CDE Centralized ELK Stack & CR2 SIEM Kafka Integration Architecture](presentation/8.%20CDE%20ELK%20%26%20CR2%20SIEM%20Integration%20Architecture.png)
+
+* **Zero-Agent Ingestion:** Kong streams structured JSON directly to Logstash (`:5000`), `cde-building-api` pushes real-IP/user CR2 audit events directly to Logstash (`:5001`), and host-level collectors (`cde-filebeat` `:5044` on Linux / `cde-docker-log-streamer` on Windows Docker Desktop) stream `imops-*`, `n8n-*`, `kong-*`, and `cde-*` container logs without embedding agents inside apps.
+* **Isolated Multi-Pipeline Logstash (`pipelines.yml`):**
+  * **Pipeline 1 (`main`):** Indexes full raw logs into local Elasticsearch (`cde-kong-logs-*`, `cde-imops-logs-*`, `cde-n8n-logs-*`, `cde-system-logs-*`, `cde-cr2-audit-*`) for Kibana (`http://localhost:5601`).
+  * **Pipeline 2 (`cr2-siem`):** Backed by a **512 MB persistent disk queue** (`cde_logstash_data`), transforms logs via `cr2_siem_filter.rb` into CR2's strict 9-field JSON schema (`login`, `admin_change`, `api_call`, `data_access`, `error`, `alert_sent`), redacts tokens/passwords/API keys/cookies, and ships via `SASL_SSL` / `SCRAM-SHA-512` / `acks=all` to `cr2.in.cde-kafka` (or local staging `cr2_events.jsonl` when `CR2_SIEM_PIPELINE=cr2_siem_staging.conf`).
+* **Onboarding CLI (`connectors/send_cr2_log.py`):** Generates 25 masked CDE samples (`samples/cr2_masked_samples_25.jsonl`), validates schemas/secret-leak rules, checks TCP + TLSv1.3 (`--check-network`), and delivers verified test events (`--test`).
 
 ---
 

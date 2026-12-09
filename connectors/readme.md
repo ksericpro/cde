@@ -5,6 +5,8 @@ Connects CDE application & security logs to **CR2 SIEM** over Kafka (`SASL_SSL`,
 Full architecture & 2-phase rollout plan: **[CR2_SIEM_INTEGRATION_PLAN.md](file:///c:/Projects/cde/connectors/CR2_SIEM_INTEGRATION_PLAN.md)**  
 Vendor specification: **[cr2-app-log-standard.pdf](file:///c:/Projects/cde/connectors/cr2-app-log-standard.pdf)**
 
+![CDE Centralized ELK Stack & CR2 SIEM Kafka Integration Architecture](../presentation/8.%20CDE%20ELK%20%26%20CR2%20SIEM%20Integration%20Architecture.png)
+
 ---
 
 ## Connection Settings (Stored in `.env`, Gitignored)

@@ -6,6 +6,8 @@ This directory contains the Docker Compose stack, Logstash pipelines, Filebeat c
 
 ## 1. Architecture & Log Flow
 
+![CDE Centralized ELK Stack & CR2 SIEM Kafka Integration Architecture](../presentation/8.%20CDE%20ELK%20%26%20CR2%20SIEM%20Integration%20Architecture.png)
+
 ```
                       ┌────────────────────────────────────────┐
                       │            Log Sources                 │

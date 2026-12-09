@@ -7,6 +7,8 @@
 
 ## 1. Architecture & Resilience Strategy
 
+![CDE Centralized ELK Stack & CR2 SIEM Kafka Integration Architecture](../presentation/8.%20CDE%20ELK%20%26%20CR2%20SIEM%20Integration%20Architecture.png)
+
 CR2 SIEM ingests a **copy** of CDE application/security logs over an encrypted **Kafka (`SASL_SSL`, `SCRAM-SHA-512`, `acks=all`)** channel (`cr2.in.cde-kafka`). CR2 never logs into CDE systems, and CDE operations must continue unaffected if CR2 is unreachable or under maintenance.
 
 ```text
