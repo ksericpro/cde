@@ -12,6 +12,7 @@ from fastapi import FastAPI, Header, HTTPException, Query, Request, status
 from pydantic import ValidationError
 
 from src.config import Settings, get_settings
+from src.cr2_audit import CR2AuditEmitter
 from src.enrichment_worker import EnrichmentWorker
 from src.models import (
     BrickContext,
@@ -49,6 +50,12 @@ def create_app(
         settings=cfg,
         store=store,
         bronze_writer=BronzeLakeWriter(cfg),
+    )
+    cr2_audit = CR2AuditEmitter(
+        enabled=cfg.cr2_audit_enabled,
+        host=cfg.cr2_audit_host,
+        port=cfg.cr2_audit_port,
+        timeout_s=cfg.cr2_audit_timeout_s,
     )
 
     @contextlib.asynccontextmanager
@@ -105,6 +112,7 @@ def create_app(
     app.state.settings = cfg
     app.state.store = store
     app.state.worker = worker
+    app.state.cr2_audit = cr2_audit
 
     @app.get("/health", tags=["Health"])
     async def health() -> dict[str, Any]:
@@ -140,6 +148,16 @@ def create_app(
                 tolerance_seconds=cfg.webhook_tolerance_seconds,
             )
         except WebhookVerificationError as exc:
+            cr2_audit.emit(
+                log_type="error",
+                action="verify_webhook_hmac",
+                target="/v1/power-events",
+                result="failure",
+                request=request,
+                reason="invalid_or_expired_hmac_signature",
+                http_status=401,
+                message=f"Standard Webhooks verification rejected: {exc}",
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=str(exc),
@@ -148,12 +166,54 @@ def create_app(
         try:
             event = CloudEventPower.model_validate_json(raw_body)
         except ValidationError as exc:
+            cr2_audit.emit(
+                log_type="error",
+                action="validate_power_cloudevent",
+                target="/v1/power-events",
+                result="failure",
+                request=request,
+                reason="invalid_cloudevent_schema",
+                http_status=422,
+                message="CloudEvents 1.0 schema validation failed",
+            )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=exc.errors(),
             ) from exc
 
-        return await worker.process_event(event, webhook_id=webhook_id)
+        res = await worker.process_event(event, webhook_id=webhook_id)
+        if res.quarantined:
+            cr2_audit.emit(
+                log_type="error",
+                action="enrich_power_event",
+                target=f"/v1/power-events/{event.data.sensor_id}",
+                result="failure",
+                request=request,
+                reason="unmapped_brick_sensor_quarantined",
+                http_status=200,
+                message=f"Quarantined unmapped sensor {event.data.sensor_id}",
+            )
+        elif event.data.alert_type == "POWER_LOSS" and not event.data.simulated and not res.deduplicated:
+            cr2_audit.emit(
+                log_type="alert_sent",
+                action="dispatch_power_loss_alert",
+                target=f"/v1/power-events/{event.data.sensor_id}",
+                result="success",
+                request=request,
+                http_status=200,
+                message=f"POWER_LOSS on {event.data.sensor_id} ({event.data.school_id}) enriched & published",
+            )
+        else:
+            cr2_audit.emit(
+                log_type="api_call",
+                action="ingest_power_event",
+                target=f"/v1/power-events/{event.data.sensor_id}",
+                result="success",
+                request=request,
+                http_status=200,
+                message=f"Processed {event.data.alert_type} ({res.status}) for {event.data.sensor_id}",
+            )
+        return res
 
     @app.get(
         "/v1/sensors",
@@ -304,6 +364,7 @@ def create_app(
     )
     async def get_school_datamart_summary(
         school_id: str,
+        request: Request,
         building_id: str | None = Query(default=None),
         granularity: Granularity = Query(default=Granularity.HOURLY),
         include_simulated: bool = Query(default=False),
@@ -313,6 +374,15 @@ def create_app(
             building_id=building_id,
             granularity=granularity.value,
             include_simulated=include_simulated,
+        )
+        cr2_audit.emit(
+            log_type="data_access",
+            action="query_power_datamart",
+            target=f"smart_building.gold_building_telemetry_rollups/{school_id}",
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"Queried {granularity.value} power rollups for {school_id} ({len(rows)} rows)",
         )
         return _build_summary_response(rows, granularity, include_simulated)
 
@@ -324,6 +394,7 @@ def create_app(
     )
     async def get_building_datamart_summary(
         building_id: str,
+        request: Request,
         granularity: Granularity = Query(default=Granularity.HOURLY),
         include_simulated: bool = Query(default=False),
     ) -> BuildingSummaryResponse:
@@ -338,6 +409,15 @@ def create_app(
                 granularity=granularity.value,
                 include_simulated=include_simulated,
             )
+        cr2_audit.emit(
+            log_type="data_access",
+            action="query_building_datamart",
+            target=f"smart_building.gold_building_telemetry_rollups/{building_id}",
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"Queried {granularity.value} building rollups for {building_id} ({len(rows)} rows)",
+        )
         return _build_summary_response(rows, granularity, include_simulated)
 
     @app.get(
@@ -347,6 +427,7 @@ def create_app(
     )
     async def get_asset_impact(
         asset_uri: str,
+        request: Request,
         relation_type: str = Query(default="FEEDS"),
         max_hops: int = Query(default=6, ge=1, le=12),
     ) -> dict[str, Any]:
@@ -355,6 +436,15 @@ def create_app(
             direction="downstream",
             relation_type=relation_type,
             max_hops=max_hops,
+        )
+        cr2_audit.emit(
+            log_type="data_access",
+            action="query_kg_impact",
+            target=asset_uri,
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"Traversed downstream {relation_type} impact ({len(impacted)} assets)",
         )
         return {
             "asset_uri": asset_uri,
@@ -371,6 +461,7 @@ def create_app(
     )
     async def get_asset_root_cause(
         asset_uri: str,
+        request: Request,
         relation_type: str = Query(default="FEEDS"),
         max_hops: int = Query(default=6, ge=1, le=12),
     ) -> dict[str, Any]:
@@ -379,6 +470,15 @@ def create_app(
             direction="upstream",
             relation_type=relation_type,
             max_hops=max_hops,
+        )
+        cr2_audit.emit(
+            log_type="data_access",
+            action="query_kg_root_cause",
+            target=asset_uri,
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"Traversed upstream {relation_type} root-cause ({len(upstream)} assets)",
         )
         return {
             "asset_uri": asset_uri,
@@ -520,7 +620,7 @@ def create_app(
         tags=["Proscalar Access & Fire"],
         summary="Ingest native Proscalar webhook (event.publish / alarm.publish), enrich with Brick & correlate faults",
     )
-    async def ingest_proscalar_event(payload: dict[str, Any]) -> dict[str, Any]:
+    async def ingest_proscalar_event(payload: dict[str, Any], request: Request) -> dict[str, Any]:
         from etl.proscalar_to_smart_building import normalize_proscalar_webhook
 
         mappings = store.list_all_mappings()
@@ -552,6 +652,16 @@ def create_app(
             }
 
         if norm["is_quarantined"]:
+            cr2_audit.emit(
+                log_type="error",
+                action="enrich_proscalar_event",
+                target=f"/v1/proscalar/events/{norm['event_code']}",
+                result="failure",
+                request=request,
+                reason="unmapped_proscalar_point_quarantined",
+                http_status=200,
+                message=str(norm["quarantine_reason"]),
+            )
             return {
                 "status": "quarantined",
                 "deduplicated": False,
@@ -575,6 +685,16 @@ def create_app(
             for c in store.query_cross_vertical_correlations(limit=20)
             if c["symptom_event_id"] == norm["event_id"]
         ]
+        is_alert = len(related_corrs) > 0 or norm["severity"] == "critical"
+        cr2_audit.emit(
+            log_type="alert_sent" if is_alert else "api_call",
+            action="correlate_proscalar_alarm" if related_corrs else "ingest_proscalar_event",
+            target=f"/v1/proscalar/events/{norm['sensor_id']}",
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"Proscalar code {norm['event_code']} on {norm['equipment_name']} (correlations={len(related_corrs)})",
+        )
 
         return {
             "status": "accepted",
@@ -698,7 +818,7 @@ def create_app(
         tags=["SICC Video Analytics"],
         summary="Ingest native SICC (SOV @ 38ALT) Video Analytics payload, enrich with Brick & correlate faults",
     )
-    async def ingest_sicc_va_event(payload: dict[str, Any]) -> dict[str, Any]:
+    async def ingest_sicc_va_event(payload: dict[str, Any], request: Request) -> dict[str, Any]:
         from etl.sicc_to_smart_building import normalize_sicc_va_event
 
         mappings = store.list_all_mappings()
@@ -732,6 +852,16 @@ def create_app(
             }
 
         if norm["is_quarantined"]:
+            cr2_audit.emit(
+                log_type="error",
+                action="enrich_sicc_va_event",
+                target=f"/v1/sicc/events/{norm['incident_type']}",
+                result="failure",
+                request=request,
+                reason="unmapped_sicc_va_webhook_quarantined",
+                http_status=200,
+                message=str(norm["quarantine_reason"]),
+            )
             return {
                 "status": "quarantined",
                 "deduplicated": False,
@@ -755,6 +885,16 @@ def create_app(
             for c in store.query_cross_vertical_correlations(limit=25)
             if c["symptom_event_id"] == norm["event_id"] or c["root_cause_event_id"] == norm["event_id"]
         ]
+        is_alert = len(related_corrs) > 0 or norm["incident_type"] in ("FIRE", "SMOKING", "INTRUSION", "CAMERA_OFFLINE")
+        cr2_audit.emit(
+            log_type="alert_sent" if is_alert else "api_call",
+            action="correlate_sicc_va_alert" if related_corrs else "ingest_sicc_va_event",
+            target=f"/v1/sicc/events/{norm['sensor_id']}",
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"SICC VA {norm['incident_type']} on {norm['camera_name']} (correlations={len(related_corrs)})",
+        )
 
         return {
             "status": "accepted",

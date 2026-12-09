@@ -1,0 +1,19 @@
+[project]
+name = "cde-cr2-connector"
+version = "0.1.0"
+description = "CDE CR2 SIEM Kafka connector, strict schema validator, secret-leak guard & masked sample generator"
+requires-python = ">=3.11"
+dependencies = [
+    "confluent-kafka>=2.6.0",
+    "pydantic>=2.9.0",
+    "python-dotenv>=1.0.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

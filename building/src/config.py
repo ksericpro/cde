@@ -61,6 +61,12 @@ class Settings(BaseSettings):
     # Optional Hot-Path downstream i-MOPS forwarding
     imops_webhook_url: str | None = None
 
+    # Direct CR2 SIEM structured audit emission -> Logstash TCP :5001 (non-blocking)
+    cr2_audit_enabled: bool = False
+    cr2_audit_host: str = "cde-logstash"
+    cr2_audit_port: int = 5001
+    cr2_audit_timeout_s: float = 0.25
+
 
 def get_settings() -> Settings:
     return Settings()

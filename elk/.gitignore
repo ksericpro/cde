@@ -1,0 +1,2 @@
+.env
+logstash/cr2-staging/*.jsonl

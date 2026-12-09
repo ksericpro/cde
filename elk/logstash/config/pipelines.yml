@@ -1,0 +1,22 @@
+# =============================================================================
+# CDE Logstash Multi-Pipeline Configuration
+#
+# Isolates local Elasticsearch indexing (`main`) from outbound CR2 SIEM shipping
+# (`cr2-siem`) via Logstash pipeline-to-pipeline addressing so an unreachable
+# CR2 Kafka broker or firewall block never stalls local ELK ingestion.
+#
+# `cr2-siem` uses a disk-backed persistent queue (up to 512 MB on `logstash_data`)
+# so security/audit events survive CR2 outages or Logstash restarts and replay
+# automatically once connectivity recovers.
+# =============================================================================
+
+- pipeline.id: main
+  path.config: "/usr/share/logstash/pipeline/logstash.conf"
+  pipeline.workers: 2
+
+- pipeline.id: cr2-siem
+  path.config: "/usr/share/logstash/pipeline/cr2_siem.conf"
+  pipeline.workers: 1
+  queue.type: persisted
+  queue.max_bytes: 512mb
+  queue.checkpoint.writes: 1024

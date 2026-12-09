@@ -32,13 +32,24 @@ services:
     container_name: cde-logstash
     restart: unless-stopped
     volumes:
+      - ./logstash/config/pipelines.yml:/usr/share/logstash/config/pipelines.yml:ro
       - ./logstash/pipeline/logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+      - ./logstash/pipeline/cr2_siem_filter.rb:/usr/share/logstash/pipeline/cr2_siem_filter.rb:ro
+      - ./logstash/pipeline/${CR2_SIEM_PIPELINE:-cr2_siem_staging.conf}:/usr/share/logstash/pipeline/cr2_siem.conf:ro
+      - ../connectors/cr2-ca.pem:/etc/logstash/cr2-ca.pem:ro
+      - ./logstash/cr2-staging:/usr/share/logstash/cr2-staging
+      - logstash_data:/usr/share/logstash/data
     environment:
       - "LS_JAVA_OPTS=-Xms512m -Xmx512m"
+      - "CR2_KAFKA_BOOTSTRAP=${CR2_KAFKA_BOOTSTRAP:-demo-siem.solution-ai.xyz:9093}"
+      - "CR2_KAFKA_TOPIC=${CR2_KAFKA_TOPIC:-cr2.in.cde-kafka}"
+      - "CR2_KAFKA_USERNAME=${CR2_KAFKA_USERNAME:-pub.cde-kafka}"
+      - "CR2_KAFKA_PASSWORD=${CR2_KAFKA_PASSWORD:-}"
     ports:
       - "5044:5044"
       - "5000:5000"
       - "5000:5000/udp"
+      - "5001:5001"
       - "9600:9600"
     networks:
       cde-network:
@@ -85,6 +96,8 @@ services:
     environment:
       - ES_HOST=elasticsearch
       - ES_PORT=9200
+      - LOGSTASH_HOST=logstash
+      - LOGSTASH_CR2_PORT=5001
     volumes:
       - ./filebeat/docker_sock_streamer.js:/app/docker_sock_streamer.js:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -92,10 +105,13 @@ services:
       - cde-network
     depends_on:
       - elasticsearch
+      - logstash
 
 volumes:
   es_data:
     name: cde_es_data
+  logstash_data:
+    name: cde_logstash_data
 
 networks:
   cde-network:

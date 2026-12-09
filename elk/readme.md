@@ -62,8 +62,10 @@ This directory contains the Docker Compose stack, Logstash pipelines, Filebeat c
 | 📊 **CDE Platform Dashboard** | `cde-kibana:5601` | [http://localhost:5601/app/dashboards#/view/cde-platform-overview](http://localhost:5601/app/dashboards#/view/cde-platform-overview) | **Direct Link**: Overview charts + live log table |
 | 🔍 **Raw Data (Discover)** | `cde-kibana:5601` | [http://localhost:5601/app/discover](http://localhost:5601/app/discover) | **Direct Link**: Query, filter, and tail raw JSON logs |
 | **Logstash (Kong TCP)** | `cde-logstash:5000` | `localhost:5000` | Kong `tcp-log` ingress endpoint |
+| **Logstash (Direct CR2 Audit TCP)** | `cde-logstash:5001` | `localhost:5001` | Direct CR2-structured JSON audit ingress (Portal, Building API, Datamart, n8n) |
 | **Logstash (Filebeat)** | `cde-logstash:5044` | `localhost:5044` | Beats ingress for container logs |
 | **Logstash API** | `cde-logstash:9600` | `localhost:9600` | Logstash monitoring & pipeline API |
+| **CR2 SIEM Parallel Output** | `cr2-siem` pipeline | Staging JSONL / Kafka `:9093` | Isolated CR2 normalizer (`cr2_siem_filter.rb`) + `SASL_SSL`/`SCRAM-SHA-512` Kafka shipper (toggle via `elk/.env` `CR2_SIEM_PIPELINE`) |
 
 ---
 

@@ -940,3 +940,79 @@ async def test_phase5_sicc_video_analytics_brick_and_correlations(tmp_path: Path
         assert by_pt["smoking_sov_38alt_main_gate"]["smoking_count"] == 1
         assert by_pt["fire_sov_38alt_main_gate"]["fire_count"] == 1
         assert by_pt["crowding_sov_38alt_l4_icc_1"]["crowding_count"] == 1
+
+
+async def test_cr2_direct_structured_audit_emission_from_building_api(tmp_path: Path) -> None:
+    cfg = Settings(
+        storage_backend="memory",
+        webhook_secret=TEST_SECRET,
+        redis_enabled=False,
+        minio_enabled=False,
+        mqtt_enabled=False,
+        cr2_audit_enabled=False,
+        local_lake_dir=str(tmp_path / ".lake"),
+        ontology_ttl_path=str(BASE_DIR / "ontology"),
+    )
+    store = MemoryStore(ttl_path=BASE_DIR / "ontology")
+    app = create_app(settings=cfg, store=store)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Expired HMAC -> error audit with real X-Forwarded-For & Kong X-Consumer-Username
+        ev_loss = _make_power_event(
+            event_id="evt-cr2-audit-01",
+            event_time="2026-12-09T06:30:00Z",
+            power_status="OFF",
+            alert_type="POWER_LOSS",
+            voltage_v=0.0,
+        )
+        raw_body = json.dumps(ev_loss, separators=(",", ":")).encode("utf-8")
+        expired_headers = sign_webhook_payload(TEST_SECRET, raw_body, webhook_timestamp=int(time.time()) - 900)
+        expired_headers.update(
+            {
+                "Content-Type": "application/json",
+                "X-Forwarded-For": "203.0.113.55, 10.0.0.1",
+                "X-Consumer-Username": "cde-building-power-client",
+            }
+        )
+        r_bad = await client.post("/v1/power-events", content=raw_body, headers=expired_headers)
+        assert r_bad.status_code == 401
+
+        # 2. Valid POWER_LOSS -> alert_sent audit
+        ok_headers = sign_webhook_payload(TEST_SECRET, raw_body)
+        ok_headers.update(
+            {
+                "Content-Type": "application/json",
+                "X-Forwarded-For": "203.0.113.55",
+                "X-Consumer-Username": "cde-building-power-client",
+            }
+        )
+        r_ok = await client.post("/v1/power-events", content=raw_body, headers=ok_headers)
+        assert r_ok.status_code == 200
+
+        # 3. KG impact query -> data_access audit
+        r_kg = await client.get(
+            "/v1/kg/assets/urn:brick:site:SCH042:equip:DB-2A/impact",
+            headers={"X-Forwarded-For": "198.51.100.77", "X-Consumer-Username": "ops.engineer.02"},
+        )
+        assert r_kg.status_code == 200
+
+    emitted = list(app.state.cr2_audit.recent_events)
+    assert len(emitted) == 3
+
+    e_hmac, e_alert, e_kg = emitted
+    assert e_hmac["component"] == "building-api"
+    assert e_hmac["log_type"] == "error"
+    assert e_hmac["result"] == "failure"
+    assert e_hmac["reason"] == "invalid_or_expired_hmac_signature"
+    assert e_hmac["source_ip"] == "203.0.113.55"
+    assert e_hmac["user"] == "cde-building-power-client"
+
+    assert e_alert["log_type"] == "alert_sent"
+    assert e_alert["result"] == "success"
+    assert e_alert["source_ip"] == "203.0.113.55"
+
+    assert e_kg["log_type"] == "data_access"
+    assert e_kg["user"] == "ops.engineer.02"
+    assert e_kg["source_ip"] == "198.51.100.77"
+    assert "whsec_" not in json.dumps(emitted)
