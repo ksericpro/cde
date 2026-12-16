@@ -202,7 +202,7 @@ Unlike Niagara Power Monitoring's 10-second polling/snapshot push, **HikCentral 
 * **Inbound (HCP → CDE Webhook Push):** HCP pushes real-time access swipes and door alarms (`OnEventNotify`) to a CDE webhook endpoint. CDE must return HTTP `200 OK` immediately and process asynchronously; otherwise HCP retries (caching up to 500 events for 24h).
 * **Outbound (CDE → HCP Signed REST):** CDE calls HCP's `/artemis/api/...` endpoints using **AK/SK HMAC-SHA256 signing** to register/remove webhook subscriptions, discover doors (`acsDoorList`), fetch event photos (`picUri`), backfill missed history (`/door/events`), and (if in scope) trigger remote door control (`/door/doControl`) or manage privileges.
 
-![HikCentral Access Control — CDE Brick & Digital Twin Pipeline](Hikvision%20access%20control%20digital%20twin%20pipeline.png)
+![HikCentral Access Control — CDE Brick & Digital Twin Pipeline](HikCentral%20Access%20Control%20Digital%20Twin%20Pipeline.png)
 *Figure 1: End-to-end HikCentral Pro Access Control pipeline — `OnEventNotify` webhook & AK/SK OpenAPI through Kong (`:8088`) into `cde-building-api` (`:8095`), `eventId` deduplication, PII masking, `isHistory` guard, Medallion Data Mart persistence, and dual-mode Digital Twin delivery via `cde-mosquitto` WSS and REST.*
 
 ---

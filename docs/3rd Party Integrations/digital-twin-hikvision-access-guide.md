@@ -18,7 +18,7 @@ Use the exact same **Two-Tier Dual-Mode Pattern** as Power Monitoring (sharing t
 | **Tier 1 — Real-Time Push** | **MQTT over WSS** (`QoS 1`) | `schools/+/access/status` *(retained)*<br>`schools/+/access/+/events` | Instant live updates for door swipes, door open/close state, forced entry, and tailgating alarms. |
 | **Tier 2 — REST Snapshot & History** | **HTTPS REST** | `GET /v1/hikvision/doors/status`<br>`GET /v1/hikvision/events` | Initial 3D scene hydration on boot, periodic **30–60s reconciliation**, historical access logs, Gold KPIs, and on-demand event snapshots. |
 
-![HikCentral Access Control — CDE Brick & Digital Twin Pipeline](Hikvision%20access%20control%20digital%20twin%20pipeline.png)
+![HikCentral Access Control — CDE Brick & Digital Twin Pipeline](HikCentral%20Access%20Control%20Digital%20Twin%20Pipeline.png)
 
 ---
 
