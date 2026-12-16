@@ -22,10 +22,10 @@ This specification defines how the Niagara station(s) for **Boys School** and **
 | :--- | :--- |
 | **HTTP Method** | `POST` |
 | **Production URL (HTTPS)** | `https://isems-office-cde.somesolutions.xyz/v1/niagara/power-status` |
-| **LAN / On-Premise URL** | `http://<CDE_GATEWAY_HOST>:8088/v1/niagara/power-status` |
+| **LAN / On-Premise URL** | `http://<CDE_GATEWAY_HOST>:8088/v1/niagara/power-status` *(Prod LAN: `http://10.65.51.252:8088/v1/niagara/power-status`)* |
 | **Optional Per-School URLs** | `POST /v1/niagara/power-status/MOE_BOYS_SCHOOL`<br>`POST /v1/niagara/power-status/MOE_GIRLS_SCHOOL` |
 | **Content-Type Header** | `application/json` |
-| **Authentication Header** | `X-API-Key: <API_KEY_PROVIDED_BY_CDE_TEAM>` |
+| **Authentication Header** | `X-API-Key: cde-building-power-key-2026` *(dedicated key can be rotated before production cutover)* |
 | **Rate Limit** | Up to `600 requests/minute` (recommended cadence: `1 req / 10s` per school) |
 | **Recommended HTTP Timeout** | `5 seconds` (typical CDE response time is `< 50 ms`) |
 
@@ -176,7 +176,7 @@ A single endpoint (`POST /v1/niagara/power-status`) accepts payloads from **eith
 ```bash
 curl -s -X POST "https://isems-office-cde.somesolutions.xyz/v1/niagara/power-status" \
   -H "Content-Type: application/json" \
-  -H "X-API-Key: <API_KEY_PROVIDED_BY_CDE_TEAM>" \
+  -H "X-API-Key: cde-building-power-key-2026" \
   -H "X-Simulated: true" \
   -d '{
     "Boys_School": {
@@ -212,7 +212,7 @@ curl -s -X POST "https://isems-office-cde.somesolutions.xyz/v1/niagara/power-sta
     }
   }
 }
-'@ | curl.exe -s -X POST "https://isems-office-cde.somesolutions.xyz/v1/niagara/power-status" -H "Content-Type: application/json" -H "X-API-Key: <API_KEY_PROVIDED_BY_CDE_TEAM>" -H "X-Simulated: true" --data-binary "@-"
+'@ | curl.exe -s -X POST "https://isems-office-cde.somesolutions.xyz/v1/niagara/power-status" -H "Content-Type: application/json" -H "X-API-Key: cde-building-power-key-2026" -H "X-Simulated: true" --data-binary "@-"
 ```
 
 ---

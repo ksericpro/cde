@@ -430,9 +430,11 @@
         document.getElementById("apiKey").value = "cde-building-power-key-2026";
         document.getElementById("mqUrl").value = "wss://isems-office-cde-mq.somesolutions.xyz:443";
         document.getElementById("mqUser").value = "dt-power-sub";
-        document.getElementById("mqPass").value = "";
+        document.getElementById("mqPass").value = "DtPowerSub!2026";
       }
-      appendLog("SYS", `Switched connection preset to '${name}'. Click "1. Init API & Connect MQ" to reconnect.`);
+      disconnectMq(true);
+      setMqIndicator("warn", "Preset changed — click Connect");
+      appendLog("SYS", `Switched connection preset to '${name}'. Click "1. Init API & Connect MQ" to connect to the new broker.`);
     }
 
     function badgeClassForOverall(status) {
@@ -464,6 +466,8 @@
       const wire1 = isStale ? "wire-offline" : scecoFault ? "wire-fault" : scecoOk ? "wire-energized" : "wire-offline";
       const wire2 = isStale ? "wire-offline" : (upsFault || facpPwrFault) ? "wire-fault" : snap.power_mode === "ON_UPS_BATTERY" ? "wire-battery" : upsOk ? "wire-energized" : "wire-offline";
 
+      const shortSt = (s) => (s === "UNKNOWN" ? "--" : s);
+
       return `
         <svg viewBox="0 0 560 112" xmlns="http://www.w3.org/2000/svg">
           <!-- Connection 1: SCECO -> UPS -->
@@ -478,7 +482,7 @@
           <text x="87" y="40" text-anchor="middle" fill="#f8fafc" font-size="11.5" font-weight="700" font-family="Outfit">Main SCECO Incomer</text>
           <text x="87" y="58" text-anchor="middle" fill="#94a3b8" font-size="9.5" font-family="JetBrains Mono">3-Phase Utility</text>
           <text x="87" y="79" text-anchor="middle" fill="${scecoStroke}" font-size="10.5" font-weight="700" font-family="JetBrains Mono">
-            L1:${scecoStatuses[0]} L2:${scecoStatuses[1]} L3:${scecoStatuses[2]}
+            L1:${shortSt(scecoStatuses[0])} L2:${shortSt(scecoStatuses[1])} L3:${shortSt(scecoStatuses[2])}
           </text>
 
           <!-- Node 2: Main UPS -->
@@ -486,7 +490,7 @@
           <text x="283" y="40" text-anchor="middle" fill="#f8fafc" font-size="11.5" font-weight="700" font-family="Outfit">Main UPS</text>
           <text x="283" y="58" text-anchor="middle" fill="#94a3b8" font-size="9.5" font-family="JetBrains Mono">${snap?.power_mode || "UNKNOWN"}</text>
           <text x="283" y="79" text-anchor="middle" fill="${upsStroke}" font-size="10.5" font-weight="700" font-family="JetBrains Mono">
-            L1:${upsStatuses[0]} L2:${upsStatuses[1]} L3:${upsStatuses[2]}
+            L1:${shortSt(upsStatuses[0])} L2:${shortSt(upsStatuses[1])} L3:${shortSt(upsStatuses[2])}
           </text>
 
           <!-- Node 3: Fire Alarm Panel -->

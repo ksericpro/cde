@@ -1,6 +1,12 @@
 We are suppose to integrate the followng syetems to CDE:
 
-# 1. Power monitoring (Niagara)
+# 1. Power monitoring (Niagara) ✅
+
+> **Implemented & Verified Live (Local + Production Cloudflare):**
+> * Internal Architecture, Deployment & Cloudflare Runbook: [`power-integrations.md`](power-integrations.md)
+> * Niagara Vendor Specification: [`niagara-power-vendor-guide.md`](niagara-power-vendor-guide.md)
+> * Digital Twin Integration Guide: [`digital-twin-power-integration-guide.md`](digital-twin-power-integration-guide.md)
+> * Sample Digital Twin Simulator (REST Boot + Live MQ): [`power_digital_twin_simulator.html`](power_digital_twin_simulator.html)
 
 Thera are two aschool, namely a BOY and GIRL school. We will need to register an endpoint. This will proabably write to the datamart.
 
