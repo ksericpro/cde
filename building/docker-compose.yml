@@ -38,13 +38,21 @@ services:
       REDIS_STREAM_LIVE: ${REDIS_STREAM_LIVE:-cde:building:power:enriched}
       REDIS_STREAM_SIMULATED: ${REDIS_STREAM_SIMULATED:-cde:building:power:simulated}
 
-      # Live Mosquitto MQTT Subscriber (enable after running MQ/scripts/setup_building_power_acl)
+      # Live Mosquitto MQTT Subscriber & Digital Twin Publisher (enable after MQ/scripts/setup_building_power_acl)
       MQTT_ENABLED: ${MQTT_ENABLED:-false}
+      MQTT_PUBLISH_ENABLED: ${MQTT_PUBLISH_ENABLED:-false}
       MQTT_HOST: ${MQTT_HOST:-cde-mosquitto}
       MQTT_PORT: ${MQTT_PORT:-1883}
       MQTT_USERNAME: ${MQTT_USERNAME:-cde-building-sub}
       MQTT_PASSWORD: ${MQTT_PASSWORD:-BuildingSub!2026}
+      MQTT_PUB_USERNAME: ${MQTT_PUB_USERNAME:-school-power-pub}
+      MQTT_PUB_PASSWORD: ${MQTT_PUB_PASSWORD:-PowerPub!2026}
       MQTT_TOPIC: ${MQTT_TOPIC:-schools/+/power/+/events}
+
+      # Niagara 10s Heartbeat & Staleness Watchdog
+      NIAGARA_STALE_THRESHOLD_SECONDS: ${NIAGARA_STALE_THRESHOLD_SECONDS:-60}
+      NIAGARA_WATCHDOG_INTERVAL_SECONDS: ${NIAGARA_WATCHDOG_INTERVAL_SECONDS:-15}
+      NIAGARA_WATCHDOG_ENABLED: ${NIAGARA_WATCHDOG_ENABLED:-true}
 
       # Optional i-MOPS Hot-Path Forwarding (e.g. http://host.docker.internal:13000/api/incidents/monitor)
       IMOPS_WEBHOOK_URL: ${IMOPS_WEBHOOK_URL:-}

@@ -1,0 +1,437 @@
+@prefix brick: <https://brickschema.org/schema/Brick#> .
+@prefix ref:   <https://brickschema.org/schema/Brick/ref#> .
+@prefix cde:   <https://cde.somesolutions.xyz/schema/building#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl:   <http://www.w3.org/2002/07/owl#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+
+# =============================================================================
+# CDE Building Vertical — Niagara Power & Fire Monitoring Brick Model
+# Sites: MoE Boys School (MOE_BOYS_SCHOOL) & MoE Girls School (MOE_GIRLS_SCHOOL)
+# Ontology Version: 1.4.0
+#
+# Topology per school:
+#   Main_SCECO_Incomer --[brick:feeds]--> Main_UPS --[brick:feeds]--> Fire_Alarm_Panel
+#
+# Monitored points (8 per school = 16 total):
+#   - Main_SCECO_Input_L1..L3          (power)
+#   - UPS_Output_L1..L3                (power)
+#   - Fire_Alarm_Status                (fire)
+#   - Fire_Alarm_Panel_Power_Status    (fire)
+# =============================================================================
+
+<urn:brick:ontology:cde:NIAGARA_MOE_SCHOOLS> a owl:Ontology ;
+    rdfs:label "CDE MoE Boys & Girls Schools Niagara Power & Fire Brick Model" ;
+    owl:versionInfo "1.4.0" .
+
+# =============================================================================
+# 1. MOE BOYS SCHOOL (MOE_BOYS_SCHOOL)
+# =============================================================================
+
+<urn:brick:site:MOE_BOYS_SCHOOL> a brick:Site ;
+    rdfs:label "Boys School" ;
+    cde:schoolId "MOE_BOYS_SCHOOL" ;
+    brick:hasPart <urn:brick:site:MOE_BOYS_SCHOOL:building:Main_Building> .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:building:Main_Building> a brick:Building ;
+    rdfs:label "Boys School Main Building" ;
+    cde:buildingId "Main_Building" ;
+    brick:hasPart <urn:brick:site:MOE_BOYS_SCHOOL:floor:Level_1> .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:floor:Level_1> a brick:Floor ;
+    rdfs:label "Level 1" ;
+    cde:level "1" ;
+    brick:hasPart <urn:brick:site:MOE_BOYS_SCHOOL:room:Main_Electrical_Room> .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:room:Main_Electrical_Room> a brick:Room ;
+    rdfs:label "Main Electrical Room" ;
+    cde:roomId "Main_Electrical_Room" .
+
+# Equipment & FEEDS Topology (Boys School)
+<urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_SCECO_Incomer> a brick:Breaker_Panel ;
+    rdfs:label "Main SCECO Incomer (Boys School)" ;
+    brick:hasLocation <urn:brick:site:MOE_BOYS_SCHOOL:room:Main_Electrical_Room> ;
+    brick:feeds <urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_UPS> .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_UPS> a brick:Electrical_Equipment ;
+    rdfs:label "Main UPS (Boys School)" ;
+    brick:hasLocation <urn:brick:site:MOE_BOYS_SCHOOL:room:Main_Electrical_Room> ;
+    brick:feeds <urn:brick:site:MOE_BOYS_SCHOOL:equip:Fire_Alarm_Panel> .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:equip:Fire_Alarm_Panel> a brick:Fire_Alarm_Control_Panel ;
+    rdfs:label "Fire Alarm Panel (Boys School)" ;
+    brick:hasLocation <urn:brick:site:MOE_BOYS_SCHOOL:room:Main_Electrical_Room> .
+
+# Points — Main SCECO Input L1..L3 (Boys School)
+<urn:brick:site:MOE_BOYS_SCHOOL:point:MOE-BOYS-SCECO-L1_Status> a brick:Status ;
+    rdfs:label "Boys School Main SCECO Input L1 Status" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_SCECO_Incomer> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-BOYS-SCECO-L1" ;
+        cde:fieldName "Main_SCECO_Input_L1"
+    ] .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:point:MOE-BOYS-SCECO-L1_Alarm> a brick:Power_Alarm ;
+    rdfs:label "Boys School Main SCECO Input L1 Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_SCECO_Incomer> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-BOYS-SCECO-L1" ;
+        cde:fieldName "Main_SCECO_Input_L1"
+    ] .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:point:MOE-BOYS-SCECO-L2_Status> a brick:Status ;
+    rdfs:label "Boys School Main SCECO Input L2 Status" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_SCECO_Incomer> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-BOYS-SCECO-L2" ;
+        cde:fieldName "Main_SCECO_Input_L2"
+    ] .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:point:MOE-BOYS-SCECO-L2_Alarm> a brick:Power_Alarm ;
+    rdfs:label "Boys School Main SCECO Input L2 Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_SCECO_Incomer> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-BOYS-SCECO-L2" ;
+        cde:fieldName "Main_SCECO_Input_L2"
+    ] .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:point:MOE-BOYS-SCECO-L3_Status> a brick:Status ;
+    rdfs:label "Boys School Main SCECO Input L3 Status" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_SCECO_Incomer> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-BOYS-SCECO-L3" ;
+        cde:fieldName "Main_SCECO_Input_L3"
+    ] .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:point:MOE-BOYS-SCECO-L3_Alarm> a brick:Power_Alarm ;
+    rdfs:label "Boys School Main SCECO Input L3 Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_SCECO_Incomer> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-BOYS-SCECO-L3" ;
+        cde:fieldName "Main_SCECO_Input_L3"
+    ] .
+
+# Points — UPS Output L1..L3 (Boys School)
+<urn:brick:site:MOE_BOYS_SCHOOL:point:MOE-BOYS-UPS-L1_Status> a brick:Status ;
+    rdfs:label "Boys School UPS Output L1 Status" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_UPS> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-BOYS-UPS-L1" ;
+        cde:fieldName "UPS_Output_L1"
+    ] .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:point:MOE-BOYS-UPS-L1_Alarm> a brick:Power_Alarm ;
+    rdfs:label "Boys School UPS Output L1 Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_UPS> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-BOYS-UPS-L1" ;
+        cde:fieldName "UPS_Output_L1"
+    ] .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:point:MOE-BOYS-UPS-L2_Status> a brick:Status ;
+    rdfs:label "Boys School UPS Output L2 Status" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_UPS> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-BOYS-UPS-L2" ;
+        cde:fieldName "UPS_Output_L2"
+    ] .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:point:MOE-BOYS-UPS-L2_Alarm> a brick:Power_Alarm ;
+    rdfs:label "Boys School UPS Output L2 Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_UPS> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-BOYS-UPS-L2" ;
+        cde:fieldName "UPS_Output_L2"
+    ] .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:point:MOE-BOYS-UPS-L3_Status> a brick:Status ;
+    rdfs:label "Boys School UPS Output L3 Status" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_UPS> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-BOYS-UPS-L3" ;
+        cde:fieldName "UPS_Output_L3"
+    ] .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:point:MOE-BOYS-UPS-L3_Alarm> a brick:Power_Alarm ;
+    rdfs:label "Boys School UPS Output L3 Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_UPS> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-BOYS-UPS-L3" ;
+        cde:fieldName "UPS_Output_L3"
+    ] .
+
+# Points — Fire Alarm Panel (Boys School)
+<urn:brick:site:MOE_BOYS_SCHOOL:point:MOE-BOYS-FACP-ALARM_Fire> a brick:Fire_Alarm ;
+    rdfs:label "Boys School Fire Alarm Status" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:Fire_Alarm_Panel> ;
+    cde:subsystem "niagara_fire" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-BOYS-FACP-ALARM" ;
+        cde:fieldName "Fire_Alarm_Status"
+    ] .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:point:MOE-BOYS-FACP-POWER_Status> a brick:Status ;
+    rdfs:label "Boys School Fire Alarm Panel Power Status" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:Fire_Alarm_Panel> ;
+    cde:subsystem "niagara_fire" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-BOYS-FACP-POWER" ;
+        cde:fieldName "Fire_Alarm_Panel_Power_Status"
+    ] .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:point:MOE-BOYS-FACP-POWER_Alarm> a brick:Power_Alarm ;
+    rdfs:label "Boys School Fire Alarm Panel Power Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:Fire_Alarm_Panel> ;
+    cde:subsystem "niagara_fire" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-BOYS-FACP-POWER" ;
+        cde:fieldName "Fire_Alarm_Panel_Power_Status"
+    ] .
+
+# =============================================================================
+# 2. MOE GIRLS SCHOOL (MOE_GIRLS_SCHOOL)
+# =============================================================================
+
+<urn:brick:site:MOE_GIRLS_SCHOOL> a brick:Site ;
+    rdfs:label "Girls School" ;
+    cde:schoolId "MOE_GIRLS_SCHOOL" ;
+    brick:hasPart <urn:brick:site:MOE_GIRLS_SCHOOL:building:Main_Building> .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:building:Main_Building> a brick:Building ;
+    rdfs:label "Girls School Main Building" ;
+    cde:buildingId "Main_Building" ;
+    brick:hasPart <urn:brick:site:MOE_GIRLS_SCHOOL:floor:Level_1> .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:floor:Level_1> a brick:Floor ;
+    rdfs:label "Level 1" ;
+    cde:level "1" ;
+    brick:hasPart <urn:brick:site:MOE_GIRLS_SCHOOL:room:Main_Electrical_Room> .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:room:Main_Electrical_Room> a brick:Room ;
+    rdfs:label "Main Electrical Room" ;
+    cde:roomId "Main_Electrical_Room" .
+
+# Equipment & FEEDS Topology (Girls School)
+<urn:brick:site:MOE_GIRLS_SCHOOL:equip:Main_SCECO_Incomer> a brick:Breaker_Panel ;
+    rdfs:label "Main SCECO Incomer (Girls School)" ;
+    brick:hasLocation <urn:brick:site:MOE_GIRLS_SCHOOL:room:Main_Electrical_Room> ;
+    brick:feeds <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Main_UPS> .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:equip:Main_UPS> a brick:Electrical_Equipment ;
+    rdfs:label "Main UPS (Girls School)" ;
+    brick:hasLocation <urn:brick:site:MOE_GIRLS_SCHOOL:room:Main_Electrical_Room> ;
+    brick:feeds <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Fire_Alarm_Panel> .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:equip:Fire_Alarm_Panel> a brick:Fire_Alarm_Control_Panel ;
+    rdfs:label "Fire Alarm Panel (Girls School)" ;
+    brick:hasLocation <urn:brick:site:MOE_GIRLS_SCHOOL:room:Main_Electrical_Room> .
+
+# Points — Main SCECO Input L1..L3 (Girls School)
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:MOE-GIRLS-SCECO-L1_Status> a brick:Status ;
+    rdfs:label "Girls School Main SCECO Input L1 Status" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Main_SCECO_Incomer> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-GIRLS-SCECO-L1" ;
+        cde:fieldName "Main_SCECO_Input_L1"
+    ] .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:MOE-GIRLS-SCECO-L1_Alarm> a brick:Power_Alarm ;
+    rdfs:label "Girls School Main SCECO Input L1 Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Main_SCECO_Incomer> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-GIRLS-SCECO-L1" ;
+        cde:fieldName "Main_SCECO_Input_L1"
+    ] .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:MOE-GIRLS-SCECO-L2_Status> a brick:Status ;
+    rdfs:label "Girls School Main SCECO Input L2 Status" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Main_SCECO_Incomer> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-GIRLS-SCECO-L2" ;
+        cde:fieldName "Main_SCECO_Input_L2"
+    ] .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:MOE-GIRLS-SCECO-L2_Alarm> a brick:Power_Alarm ;
+    rdfs:label "Girls School Main SCECO Input L2 Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Main_SCECO_Incomer> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-GIRLS-SCECO-L2" ;
+        cde:fieldName "Main_SCECO_Input_L2"
+    ] .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:MOE-GIRLS-SCECO-L3_Status> a brick:Status ;
+    rdfs:label "Girls School Main SCECO Input L3 Status" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Main_SCECO_Incomer> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-GIRLS-SCECO-L3" ;
+        cde:fieldName "Main_SCECO_Input_L3"
+    ] .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:MOE-GIRLS-SCECO-L3_Alarm> a brick:Power_Alarm ;
+    rdfs:label "Girls School Main SCECO Input L3 Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Main_SCECO_Incomer> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-GIRLS-SCECO-L3" ;
+        cde:fieldName "Main_SCECO_Input_L3"
+    ] .
+
+# Points — UPS Output L1..L3 (Girls School)
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:MOE-GIRLS-UPS-L1_Status> a brick:Status ;
+    rdfs:label "Girls School UPS Output L1 Status" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Main_UPS> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-GIRLS-UPS-L1" ;
+        cde:fieldName "UPS_Output_L1"
+    ] .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:MOE-GIRLS-UPS-L1_Alarm> a brick:Power_Alarm ;
+    rdfs:label "Girls School UPS Output L1 Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Main_UPS> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-GIRLS-UPS-L1" ;
+        cde:fieldName "UPS_Output_L1"
+    ] .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:MOE-GIRLS-UPS-L2_Status> a brick:Status ;
+    rdfs:label "Girls School UPS Output L2 Status" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Main_UPS> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-GIRLS-UPS-L2" ;
+        cde:fieldName "UPS_Output_L2"
+    ] .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:MOE-GIRLS-UPS-L2_Alarm> a brick:Power_Alarm ;
+    rdfs:label "Girls School UPS Output L2 Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Main_UPS> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-GIRLS-UPS-L2" ;
+        cde:fieldName "UPS_Output_L2"
+    ] .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:MOE-GIRLS-UPS-L3_Status> a brick:Status ;
+    rdfs:label "Girls School UPS Output L3 Status" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Main_UPS> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-GIRLS-UPS-L3" ;
+        cde:fieldName "UPS_Output_L3"
+    ] .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:MOE-GIRLS-UPS-L3_Alarm> a brick:Power_Alarm ;
+    rdfs:label "Girls School UPS Output L3 Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Main_UPS> ;
+    cde:subsystem "niagara_power" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-GIRLS-UPS-L3" ;
+        cde:fieldName "UPS_Output_L3"
+    ] .
+
+# Points — Fire Alarm Panel (Girls School)
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:MOE-GIRLS-FACP-ALARM_Fire> a brick:Fire_Alarm ;
+    rdfs:label "Girls School Fire Alarm Status" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Fire_Alarm_Panel> ;
+    cde:subsystem "niagara_fire" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-GIRLS-FACP-ALARM" ;
+        cde:fieldName "Fire_Alarm_Status"
+    ] .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:MOE-GIRLS-FACP-POWER_Status> a brick:Status ;
+    rdfs:label "Girls School Fire Alarm Panel Power Status" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Fire_Alarm_Panel> ;
+    cde:subsystem "niagara_fire" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-GIRLS-FACP-POWER" ;
+        cde:fieldName "Fire_Alarm_Panel_Power_Status"
+    ] .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:MOE-GIRLS-FACP-POWER_Alarm> a brick:Power_Alarm ;
+    rdfs:label "Girls School Fire Alarm Panel Power Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:Fire_Alarm_Panel> ;
+    cde:subsystem "niagara_fire" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "MOE-GIRLS-FACP-POWER" ;
+        cde:fieldName "Fire_Alarm_Panel_Power_Status"
+    ] .

@@ -22,6 +22,8 @@ class AlertType(str, Enum):
     UNDERVOLTAGE = "UNDERVOLTAGE"
     OVERLOAD = "OVERLOAD"
     SENSOR_OFFLINE = "SENSOR_OFFLINE"
+    FIRE_ALARM = "FIRE_ALARM"
+    FIRE_NORMAL = "FIRE_NORMAL"
 
 
 class Granularity(str, Enum):
@@ -50,6 +52,7 @@ class PowerEventData(BaseModel):
     severity: str = "HIGH"
     location: EventLocation | None = None
     measurements: EventMeasurements | None = None
+    vendor_raw_value: str | None = None
     simulated: bool = False
 
 
@@ -133,3 +136,46 @@ class BuildingSummaryResponse(BaseModel):
     granularity: str
     is_simulated: bool
     metrics_by_equipment: list[EquipmentMetric]
+
+
+class SchoolPointStatus(BaseModel):
+    sensor_id: str
+    subsystem: str
+    status: str
+    alert_type: str
+    raw: str | None = None
+    severity: str
+    brick_equipment_uri: str | None = None
+    brick_point_uri: str | None = None
+    last_event_time: str | None = None
+
+
+class SchoolPowerStatusResponse(BaseModel):
+    school_id: str
+    school_name: str
+    overall_status: Literal["NORMAL", "WARNING", "CRITICAL", "OFFLINE"]
+    power_mode: Literal["MAINS", "ON_UPS_BATTERY", "UPS_DEGRADED", "POWER_OUTAGE", "UNKNOWN"]
+    fire_alarm_active: bool
+    is_stale: bool
+    last_heartbeat_at: str | None = None
+    last_state_change_at: str | None = None
+    points: dict[str, SchoolPointStatus]
+
+
+class NiagaraIngestSchoolResult(BaseModel):
+    school_id: str
+    school_name: str
+    points_received: int
+    state_changes_detected: int
+    changed_points: list[str]
+    overall_status: str
+    power_mode: str
+    fire_alarm_active: bool
+    mqtt_published_topics: list[str] = Field(default_factory=list)
+
+
+class NiagaraIngestResponse(BaseModel):
+    status: Literal["accepted"] = "accepted"
+    received_at: str
+    is_simulated: bool = False
+    schools: list[NiagaraIngestSchoolResult]

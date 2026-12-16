@@ -10,6 +10,15 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 POSTGRES_USER="${POSTGRES_USER:-cdeadmin}"
 DATABASE_NAME="${DATABASE_NAME:-cde_datamart}"
 
+for arg in "$@"; do
+    case "$arg" in
+        --enable-mqtt)
+            export MQTT_ENABLED=true
+            export MQTT_PUBLISH_ENABLED=true
+            ;;
+    esac
+done
+
 echo "=================================================================="
 echo "  CDE Building Vertical - Phase 2 Live Datamart Deployment        "
 echo "=================================================================="

@@ -170,9 +170,30 @@ class MemoryStore:
 
     def upsert_latest_status(self, record: dict[str, Any]) -> None:
         sensor_id = record["sensor_id"]
+        rec = {
+            "vendor_raw_value": None,
+            "last_heartbeat_at": datetime.now(timezone.utc),
+            **record,
+        }
         existing = self.latest_status.get(sensor_id)
-        if existing is None or _parse_dt(record["last_event_time"]) >= _parse_dt(existing["last_event_time"]):
-            self.latest_status[sensor_id] = record
+        if existing is None or _parse_dt(rec["last_event_time"]) >= _parse_dt(existing["last_event_time"]):
+            self.latest_status[sensor_id] = rec
+
+    def touch_heartbeat(self, sensor_ids: list[str], heartbeat_at: datetime) -> int:
+        updated = 0
+        for sid in sensor_ids:
+            existing = self.latest_status.get(sid)
+            if existing is not None:
+                existing["last_heartbeat_at"] = heartbeat_at
+                existing["updated_at"] = heartbeat_at
+                updated += 1
+        return updated
+
+    def list_latest_statuses_by_school(self, school_id: str | None = None) -> list[dict[str, Any]]:
+        rows = list(self.latest_status.values())
+        if school_id:
+            rows = [r for r in rows if r["school_id"] == school_id]
+        return sorted(rows, key=lambda r: (r["school_id"], r["sensor_id"]))
 
     def get_sensor_status(self, sensor_id: str) -> dict[str, Any] | None:
         return self.latest_status.get(sensor_id)
@@ -575,19 +596,20 @@ class PostgresStore:
             return inserted
 
     def insert_silver_event(self, record: dict[str, Any]) -> None:
+        payload = {"vendor_raw_value": None, **record}
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 INSERT INTO silver.fact_power_events (
                     source, event_id, school_id, sensor_id, event_time, event_type,
-                    power_status, alert_type, severity, voltage_v, is_simulated,
+                    power_status, alert_type, severity, voltage_v, vendor_raw_value, is_simulated,
                     building_id, building_name, level, room_id, room_name, panel_name,
                     brick_site_uri, brick_building_uri, brick_floor_uri, brick_room_uri,
                     brick_equipment_uri, brick_equipment_class,
                     alarm_point_uri, status_point_uri, voltage_point_uri, ontology_version
                 ) VALUES (
                     %(source)s, %(event_id)s, %(school_id)s, %(sensor_id)s, %(event_time)s, %(event_type)s,
-                    %(power_status)s, %(alert_type)s, %(severity)s, %(voltage_v)s, %(is_simulated)s,
+                    %(power_status)s, %(alert_type)s, %(severity)s, %(voltage_v)s, %(vendor_raw_value)s, %(is_simulated)s,
                     %(building_id)s, %(building_name)s, %(level)s, %(room_id)s, %(room_name)s, %(panel_name)s,
                     %(brick_site_uri)s, %(brick_building_uri)s, %(brick_floor_uri)s, %(brick_room_uri)s,
                     %(brick_equipment_uri)s, %(brick_equipment_class)s,
@@ -595,17 +617,18 @@ class PostgresStore:
                 )
                 ON CONFLICT (source, event_id) DO NOTHING
                 """,
-                record,
+                payload,
             )
             conn.commit()
 
     def upsert_latest_status(self, record: dict[str, Any]) -> None:
+        payload = {"vendor_raw_value": None, **record}
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 INSERT INTO silver.sensor_latest_status (
                     sensor_id, school_id, last_event_id, last_source,
-                    power_status, alert_type, severity, voltage_v, is_simulated,
+                    power_status, alert_type, severity, voltage_v, vendor_raw_value, is_simulated,
                     last_event_time, last_heartbeat_at,
                     building_id, building_name, level, room_id, room_name, panel_name,
                     brick_site_uri, brick_building_uri, brick_floor_uri, brick_room_uri,
@@ -613,7 +636,7 @@ class PostgresStore:
                     alarm_point_uri, status_point_uri, voltage_point_uri, ontology_version
                 ) VALUES (
                     %(sensor_id)s, %(school_id)s, %(last_event_id)s, %(last_source)s,
-                    %(power_status)s, %(alert_type)s, %(severity)s, %(voltage_v)s, %(is_simulated)s,
+                    %(power_status)s, %(alert_type)s, %(severity)s, %(voltage_v)s, %(vendor_raw_value)s, %(is_simulated)s,
                     %(last_event_time)s, NOW(),
                     %(building_id)s, %(building_name)s, %(level)s, %(room_id)s, %(room_name)s, %(panel_name)s,
                     %(brick_site_uri)s, %(brick_building_uri)s, %(brick_floor_uri)s, %(brick_room_uri)s,
@@ -627,15 +650,44 @@ class PostgresStore:
                     alert_type = EXCLUDED.alert_type,
                     severity = EXCLUDED.severity,
                     voltage_v = EXCLUDED.voltage_v,
+                    vendor_raw_value = EXCLUDED.vendor_raw_value,
                     is_simulated = EXCLUDED.is_simulated,
                     last_event_time = EXCLUDED.last_event_time,
                     last_heartbeat_at = NOW(),
                     updated_at = NOW()
                 WHERE EXCLUDED.last_event_time >= silver.sensor_latest_status.last_event_time
                 """,
-                record,
+                payload,
             )
             conn.commit()
+
+    def touch_heartbeat(self, sensor_ids: list[str], heartbeat_at: datetime) -> int:
+        if not sensor_ids:
+            return 0
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE silver.sensor_latest_status
+                SET last_heartbeat_at = %s,
+                    updated_at = NOW()
+                WHERE sensor_id = ANY(%s)
+                """,
+                (heartbeat_at, sensor_ids),
+            )
+            updated = cur.rowcount or 0
+            conn.commit()
+            return updated
+
+    def list_latest_statuses_by_school(self, school_id: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            if school_id:
+                cur.execute(
+                    "SELECT * FROM silver.sensor_latest_status WHERE school_id = %s ORDER BY sensor_id",
+                    (school_id,),
+                )
+            else:
+                cur.execute("SELECT * FROM silver.sensor_latest_status ORDER BY school_id, sensor_id")
+            return list(cur.fetchall())
 
     def get_sensor_status(self, sensor_id: str) -> dict[str, Any] | None:
         with self._connect() as conn, conn.cursor() as cur:

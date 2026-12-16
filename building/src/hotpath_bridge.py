@@ -18,7 +18,7 @@ from src.config import Settings
 
 logger = logging.getLogger("cde.building.hotpath_bridge")
 
-CRITICAL_ALERTS = {"POWER_LOSS", "OVERLOAD", "OVERVOLTAGE", "UNDERVOLTAGE", "SENSOR_OFFLINE"}
+CRITICAL_ALERTS = {"POWER_LOSS", "OVERLOAD", "OVERVOLTAGE", "UNDERVOLTAGE", "SENSOR_OFFLINE", "FIRE_ALARM"}
 
 
 def build_imops_incident_payload(enriched_envelope: dict[str, Any]) -> dict[str, Any] | None:

@@ -72,6 +72,8 @@ configure_route "building-kg-route"           "/v1/kg"           '["GET","OPTION
 configure_route "building-etl-route"          "/v1/etl"          '["POST","OPTIONS"]'
 configure_route "building-proscalar-route"    "/v1/proscalar"    '["POST","GET","OPTIONS"]'
 configure_route "building-sicc-route"         "/v1/sicc"         '["POST","GET","OPTIONS"]'
+configure_route "building-niagara-route"      "/v1/niagara"      '["POST","OPTIONS"]'
+configure_route "building-schools-route"      "/v1/schools"      '["GET","OPTIONS"]'
 
 # 3. Attach Perimeter Security & Rate-Limiting Plugins (no body transformation)
 echo -e "\n[3/4] Attaching key-auth & rate-limiting plugins..."

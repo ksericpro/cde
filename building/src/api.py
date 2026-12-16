@@ -22,7 +22,10 @@ from src.models import (
     EquipmentMetric,
     Granularity,
     IngestResponse,
+    NiagaraIngestResponse,
+    SchoolPowerStatusResponse,
 )
+from src.niagara_adapter import NiagaraService
 from src.security import WebhookVerificationError, verify_webhook_signature
 from src.storage import BronzeLakeWriter, MemoryStore, PostgresStore
 
@@ -50,6 +53,11 @@ def create_app(
         settings=cfg,
         store=store,
         bronze_writer=BronzeLakeWriter(cfg),
+    )
+    niagara = NiagaraService(
+        settings=cfg,
+        store=store,
+        worker=worker,
     )
     cr2_audit = CR2AuditEmitter(
         enabled=cfg.cr2_audit_enabled,
@@ -87,6 +95,8 @@ def create_app(
         bg_tasks: list[asyncio.Task[None]] = []
         if cfg.mqtt_enabled:
             bg_tasks.append(asyncio.create_task(worker.run_mqtt_consumer(stop_event)))
+        if cfg.niagara_watchdog_enabled:
+            bg_tasks.append(asyncio.create_task(niagara.run_staleness_watchdog(stop_event)))
         if cfg.redis_enabled and cfg.imops_webhook_url:
             from src.hotpath_bridge import run_imops_stream_bridge
 
@@ -112,6 +122,7 @@ def create_app(
     app.state.settings = cfg
     app.state.store = store
     app.state.worker = worker
+    app.state.niagara = niagara
     app.state.cr2_audit = cr2_audit
 
     @app.get("/health", tags=["Health"])
@@ -122,6 +133,7 @@ def create_app(
             "storage_backend": cfg.storage_backend,
             "ontology_version": cfg.ontology_version,
             "mqtt_enabled": cfg.mqtt_enabled,
+            "mqtt_publish_enabled": cfg.mqtt_publish_enabled,
         }
 
     @app.post(
@@ -992,6 +1004,134 @@ def create_app(
                 for r in bucket_rows
             ],
         }
+
+    # -------------------------------------------------------------------------
+    # Niagara Power & Fire Monitoring (MoE Boys & Girls Schools) + Digital Twin
+    # -------------------------------------------------------------------------
+
+    async def _handle_niagara_ingest(
+        payload: dict[str, Any],
+        request: Request,
+        school_override: str | None = None,
+        x_simulated: bool = False,
+    ) -> NiagaraIngestResponse:
+        simulated = bool(x_simulated or payload.get("simulated", False))
+        try:
+            res = await niagara.ingest_payload(
+                payload,
+                school_override=school_override,
+                simulated=simulated,
+            )
+        except ValueError as exc:
+            cr2_audit.emit(
+                log_type="error",
+                action="ingest_niagara_power_status",
+                target=request.url.path,
+                result="failure",
+                request=request,
+                reason="invalid_niagara_payload",
+                http_status=422,
+                message=str(exc),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            ) from exc
+
+        for s_res in res.schools:
+            is_alert = s_res.overall_status in ("CRITICAL", "WARNING") and s_res.state_changes_detected > 0 and not simulated
+            cr2_audit.emit(
+                log_type="alert_sent" if is_alert else "api_call",
+                action="niagara_power_alert" if is_alert else "ingest_niagara_power_status",
+                target=f"/v1/niagara/power-status/{s_res.school_id}",
+                result="success",
+                request=request,
+                http_status=200,
+                message=(
+                    f"Niagara {s_res.school_id}: status={s_res.overall_status}, "
+                    f"power_mode={s_res.power_mode}, cov_changes={s_res.state_changes_detected}"
+                ),
+            )
+        return res
+
+    @app.post(
+        "/v1/niagara/power-status",
+        response_model=NiagaraIngestResponse,
+        tags=["Niagara Power Monitoring"],
+        summary="Ingest 10s Niagara power & fire status snapshot (Boys_School / Girls_School) with COV & MQTT publish",
+    )
+    async def ingest_niagara_power_status(
+        payload: dict[str, Any],
+        request: Request,
+        x_simulated: bool = Header(default=False, alias="X-Simulated"),
+    ) -> NiagaraIngestResponse:
+        return await _handle_niagara_ingest(payload, request, x_simulated=x_simulated)
+
+    @app.post(
+        "/v1/niagara/power-status/{school_id}",
+        response_model=NiagaraIngestResponse,
+        tags=["Niagara Power Monitoring"],
+        summary="Ingest 10s Niagara snapshot for a specific school (MOE_BOYS_SCHOOL / MOE_GIRLS_SCHOOL)",
+    )
+    async def ingest_niagara_power_status_for_school(
+        school_id: str,
+        payload: dict[str, Any],
+        request: Request,
+        x_simulated: bool = Header(default=False, alias="X-Simulated"),
+    ) -> NiagaraIngestResponse:
+        return await _handle_niagara_ingest(
+            payload,
+            request,
+            school_override=school_id,
+            x_simulated=x_simulated,
+        )
+
+    @app.get(
+        "/v1/schools/power-status",
+        tags=["Niagara Power Monitoring", "Digital Twin"],
+        summary="Get latest aggregated power & fire status for all MoE Niagara schools (Digital Twin reconciliation)",
+    )
+    async def list_all_schools_power_status(request: Request) -> dict[str, Any]:
+        schools = niagara.list_all_school_statuses()
+        cr2_audit.emit(
+            log_type="data_access",
+            action="query_all_schools_power_status",
+            target="/v1/schools/power-status",
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"Served aggregated power status for {len(schools)} schools",
+        )
+        return {
+            "count": len(schools),
+            "schools": [s.model_dump(mode="json") for s in schools],
+        }
+
+    @app.get(
+        "/v1/schools/{school_id}/power-status",
+        response_model=SchoolPowerStatusResponse,
+        tags=["Niagara Power Monitoring", "Digital Twin"],
+        summary="Get latest aggregated 8-point power & fire status for one school (Digital Twin snapshot)",
+    )
+    async def get_school_power_status(school_id: str, request: Request) -> SchoolPowerStatusResponse:
+        try:
+            snapshot = niagara.get_school_status(school_id)
+        except KeyError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=str(exc),
+            ) from exc
+
+        cr2_audit.emit(
+            log_type="data_access",
+            action="query_school_power_status",
+            target=f"/v1/schools/{snapshot.school_id}/power-status",
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"Served power status for {snapshot.school_id} ({snapshot.overall_status})",
+        )
+        return snapshot
 
     return app
 

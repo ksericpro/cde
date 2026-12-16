@@ -151,11 +151,13 @@ CREATE TABLE IF NOT EXISTS silver.fact_power_events (
     alert_type            VARCHAR(32)  NOT NULL CHECK (
         alert_type IN (
             'POWER_LOSS', 'POWER_RESTORED', 'OVERVOLTAGE',
-            'UNDERVOLTAGE', 'OVERLOAD', 'SENSOR_OFFLINE'
+            'UNDERVOLTAGE', 'OVERLOAD', 'SENSOR_OFFLINE',
+            'FIRE_ALARM', 'FIRE_NORMAL'
         )
     ),
     severity              VARCHAR(16)  NOT NULL DEFAULT 'INFO',
     voltage_v             DOUBLE PRECISION,
+    vendor_raw_value      TEXT,
     is_simulated          BOOLEAN      NOT NULL DEFAULT FALSE,
     building_id           VARCHAR(128),
     building_name         VARCHAR(160),
@@ -192,6 +194,7 @@ CREATE TABLE IF NOT EXISTS silver.sensor_latest_status (
     alert_type            VARCHAR(32)  NOT NULL,
     severity              VARCHAR(16)  NOT NULL DEFAULT 'INFO',
     voltage_v             DOUBLE PRECISION,
+    vendor_raw_value      TEXT,
     is_simulated          BOOLEAN      NOT NULL DEFAULT FALSE,
     last_event_time       TIMESTAMPTZ  NOT NULL,
     last_heartbeat_at     TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
@@ -216,6 +219,18 @@ CREATE TABLE IF NOT EXISTS silver.sensor_latest_status (
 
 CREATE INDEX IF NOT EXISTS idx_silver_sensor_latest_school
     ON silver.sensor_latest_status (school_id, building_id);
+
+-- Idempotent Niagara schema upgrades for existing databases
+ALTER TABLE silver.fact_power_events ADD COLUMN IF NOT EXISTS vendor_raw_value TEXT;
+ALTER TABLE silver.sensor_latest_status ADD COLUMN IF NOT EXISTS vendor_raw_value TEXT;
+ALTER TABLE silver.fact_power_events DROP CONSTRAINT IF EXISTS fact_power_events_alert_type_check;
+ALTER TABLE silver.fact_power_events ADD CONSTRAINT fact_power_events_alert_type_check CHECK (
+    alert_type IN (
+        'POWER_LOSS', 'POWER_RESTORED', 'OVERVOLTAGE',
+        'UNDERVOLTAGE', 'OVERLOAD', 'SENSOR_OFFLINE',
+        'FIRE_ALARM', 'FIRE_NORMAL'
+    )
+);
 
 -- =============================================================================
 -- 5. SMART_BUILDING SCHEMA (GOLD) — Pre-Aggregated Sub-20ms Building Datamart

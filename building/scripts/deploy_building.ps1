@@ -49,6 +49,7 @@ if ($LASTEXITCODE -ne 0) { throw "Failed to apply building/db/schema.sql." }
 Write-Host "`n[3/5] Building and starting cde-building-api (:8095)..."
 if ($EnableMqtt) {
     $env:MQTT_ENABLED = "true"
+    $env:MQTT_PUBLISH_ENABLED = "true"
 }
 docker compose -f "$ProjectRoot\building\docker-compose.yml" up -d --build
 if ($LASTEXITCODE -ne 0) { throw "Failed to build/start cde-building-api." }

@@ -44,13 +44,21 @@ class Settings(BaseSettings):
     minio_bucket_publish: str = "lake-publish"
     local_lake_dir: str = str(BASE_DIR / ".lake")
 
-    # MQTT (optional live subscriber on cde-mosquitto)
+    # MQTT (optional live subscriber + publisher on cde-mosquitto)
     mqtt_enabled: bool = False
+    mqtt_publish_enabled: bool = False
     mqtt_host: str = "localhost"
     mqtt_port: int = 1883
     mqtt_username: str | None = None
     mqtt_password: str | None = None
+    mqtt_pub_username: str | None = None
+    mqtt_pub_password: str | None = None
     mqtt_topic: str = "schools/+/power/+/events"
+
+    # Niagara 10s heartbeat & staleness watchdog
+    niagara_stale_threshold_seconds: int = 60
+    niagara_watchdog_interval_seconds: int = 15
+    niagara_watchdog_enabled: bool = False
 
     # Ontology & Startup Sync (directory loads all site .ttl files, e.g. SCH042 + Optergy BACnet)
     ontology_ttl_path: str = str(BASE_DIR / "ontology")
