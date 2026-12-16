@@ -1,0 +1,70 @@
+# Production CDE & MQ — Cloudflare URLs & Credentials Quick Reference
+
+> **Internal Reference:** Keep internal admin credentials (Cedalo UI, `cedalo`, `school-power-pub`) restricted to the CDE Ops team. Only share scoped keys/accounts with external vendors.
+
+---
+
+## 1. CDE API Gateway (Kong — Cloudflare Tunnel)
+
+| Item | Value |
+| :--- | :--- |
+| **Public Base URL (HTTPS)** | `https://isems-office-cde.somesolutions.xyz` |
+| **LAN / Internal Proxy** | `http://10.65.51.252:8088` |
+| **Kong Manager UI *(LAN only)*** | `http://10.65.51.252:8002` *(Admin API `:8001`, no login)* |
+| **Building / Power Auth Header** | `X-API-Key: cde-building-power-key-2026` |
+
+### Key Power Monitoring Endpoints
+
+| Method | Endpoint | Consumer |
+| :---: | :--- | :--- |
+| `POST` | `https://isems-office-cde.somesolutions.xyz/v1/niagara/power-status` | Niagara Power Vendor (10s push) |
+| `GET` | `https://isems-office-cde.somesolutions.xyz/v1/schools/power-status` | Digital Twin (all schools snapshot) |
+| `GET` | `https://isems-office-cde.somesolutions.xyz/v1/schools/MOE_BOYS_SCHOOL/power-status` | Digital Twin (Boys School snapshot) |
+| `GET` | `https://isems-office-cde.somesolutions.xyz/v1/schools/MOE_GIRLS_SCHOOL/power-status` | Digital Twin (Girls School snapshot) |
+| `GET` | `https://isems-office-cde.somesolutions.xyz/v1/sensors?school_id=MOE_BOYS_SCHOOL` | Digital Twin / Ops (Brick sensor inventory) |
+| `GET` | `https://isems-office-cde.somesolutions.xyz/v1/power-events?school_id=MOE_BOYS_SCHOOL&limit=20` | Digital Twin / Ops (historical COV events) |
+| `GET` | `https://isems-office-cde.somesolutions.xyz/v1/datamart/schools/MOE_BOYS_SCHOOL/summary?granularity=HOURLY` | BI / Ops (Gold Data Mart KPIs) |
+| `GET` | `https://isems-office-cde.somesolutions.xyz/v1/kg/assets/urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_SCECO_Incomer/impact` | Digital Twin / Ops (KG fault blast radius) |
+
+*(Note: Hitting the bare root `https://isems-office-cde.somesolutions.xyz/` returns Kong's expected `no Route matched with those values.`)*
+
+---
+
+## 2. CDE Message Queue (Mosquitto MQTT over WSS — Cloudflare Tunnel)
+
+| Item | Value |
+| :--- | :--- |
+| **Public MQTT WSS URL** | `wss://isems-office-cde-mq.somesolutions.xyz:443` |
+| **LAN / Internal WebSockets** | `ws://10.65.51.252:9002` *(Internal TCP: `mqtt://cde-mosquitto:1883`)* |
+| **Protocol Settings** | MQTT 3.1.1 / 5.0 over WebSockets, path `/`, `QoS 1`, **`keepalive = 45s`** |
+| **Cedalo Management UI (HTTPS)** | `https://isems-office-cde-celado.somesolutions.xyz/` |
+| **Cedalo UI Login** | `admin` / `MmcUi!7bY#3cF9qH5sL2dE` |
+
+### MQTT Client Credentials & Topic ACLs
+
+| Client Username | Password | Access / Topic ACL | Purpose |
+| :--- | :--- | :--- | :--- |
+| **`dt-power-sub`** | `DtPowerSub!2026` | **Subscribe only:** `schools/+/power/#` | **Digital Twin** (live retained snapshots + COV events) |
+| **`school-power-pub`** | `PowerPub!2026` | **Publish only:** `schools/+/power/#` | `cde-building-api` internal publisher |
+| **`cde-building-sub`** | `BuildingSub!2026` | **Subscribe only:** `schools/+/power/+/events` | `cde-building-api` internal subscriber |
+| **`cde-publisher`** | `CdePub!4mT#8nW2xV9kJ6p` | **Publish only:** `cde/#` | Internal CDE / n8n publisher |
+| **`client_alarms`** | `alarmpass123` | **Subscribe only:** `cde/alarms/#` | General alarms subscriber |
+| **`cedalo`** | `MqAdm!9xK#2vL8pQ4zR7wN` | Dynamic Security Admin *(internal)* | Used by Cedalo UI & `mosquitto_ctrl` |
+
+### Power Monitoring MQTT Topics
+
+* `schools/{school_id}/power/status` — **Retained (`retain=True`)** full 8-point school snapshot + derived status (`MOE_BOYS_SCHOOL`, `MOE_GIRLS_SCHOOL`)
+* `schools/{school_id}/power/{sensor_id}/events` — Granular per-point CloudEvents 1.0 payload (COV state changes only)
+
+---
+
+## 3. Quick Verification Commands (PowerShell)
+
+```powershell
+# 1. Test CDE REST API over Cloudflare
+curl.exe -s https://isems-office-cde.somesolutions.xyz/v1/schools/power-status -H "X-API-Key: cde-building-power-key-2026"
+
+# 2. Test Mosquitto MQ over Cloudflare WSS (Digital Twin read-only subscriber)
+cd C:\Projects\cde\MQ
+uv run scripts\test_pubsub.py sub --host isems-office-cde-mq.somesolutions.xyz --transport websockets --tls -u dt-power-sub -p "DtPowerSub!2026" -t "schools/+/power/#"
+```
