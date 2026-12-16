@@ -15,15 +15,40 @@ param(
     [string]$DtSubPass = "DtPowerSub!2026",
     [string]$TopicPattern = "schools/+/power/#",
     [string]$EventsTopicPattern = "schools/+/power/+/events",
-    [string]$MqttAdminUser = "cedalo",
-    [string]$MqttAdminPassword = "cdepassword123"
+    [string]$MqttAdminUser = "",
+    [string]$MqttAdminPassword = ""
 )
 
 $ErrorActionPreference = "Continue"
 
+# Auto-load MQ\.env when admin credentials are not explicitly passed
+$mqDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+$envFile = Join-Path $mqDir ".env"
+if (Test-Path $envFile) {
+    Get-Content $envFile | ForEach-Object {
+        $line = $_.Trim()
+        if ($line -and -not $line.StartsWith("#") -and $line.Contains("=")) {
+            $idx = $line.IndexOf("=")
+            $k = $line.Substring(0, $idx).Trim()
+            $v = $line.Substring($idx + 1).Trim().Trim('"').Trim("'")
+            if ($k -eq "MQTT_ADMIN_USER" -and -not $MqttAdminUser) { $MqttAdminUser = $v }
+            if ($k -eq "MQTT_ADMIN_PASSWORD" -and -not $MqttAdminPassword) { $MqttAdminPassword = $v }
+        }
+    }
+}
+if (-not $MqttAdminUser) { $MqttAdminUser = "cedalo" }
+if (-not $MqttAdminPassword) { $MqttAdminPassword = "cdepassword123" }
+
 function Invoke-Dynsec {
     param([string[]]$DynArgs)
     docker exec cde-mosquitto mosquitto_ctrl -h localhost -p 1883 -u $MqttAdminUser -P $MqttAdminPassword dynsec @DynArgs
+}
+
+$authCheck = (Invoke-Dynsec @("listRoles") 2>&1) | Out-String
+if ($authCheck -match "Not authorized") {
+    Write-Host "[ERROR] Mosquitto rejected admin user '$MqttAdminUser' (Not authorized)." -ForegroundColor Red
+    Write-Host "Fix: Run .\MQ\scripts\deploy_mq.ps1 -ResetSecurity first to sync dynamic-security.json with MQ\.env." -ForegroundColor Yellow
+    exit 1
 }
 
 Write-Host "=================================================================" -ForegroundColor Cyan

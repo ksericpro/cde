@@ -366,6 +366,7 @@ docker network create cde-network 2>$null
 docker compose -f .\apigw\docker-compose.yml up -d
 
 # 3. Deploy Mosquitto MQTT (:1883 TCP, :9002 WS) + Cedalo UI (:8089) and initialize Dynamic Security
+#    (If you see "Not authorized" due to an older dynamic-security.json, run: .\MQ\scripts\deploy_mq.ps1 -ResetSecurity)
 .\MQ\scripts\deploy_mq.ps1
 
 # 4. Provision MQTT topic ACLs (schools/+/power/#) & clients (school-power-pub, cde-building-sub, dt-power-sub)
@@ -441,145 +442,156 @@ uv run scripts\test_pubsub.py sub --host isems-office-cde-mq.somesolutions.xyz -
 docker exec -it cde-mosquitto mosquitto_sub -h localhost -p 1883 -u dt-power-sub -P 'DtPowerSub!2026' -t 'schools/+/power/#' -v
 ```
 
-### 10.4 Step 2 — Verify CDE Ingestion, COV Deduplication & DT REST Endpoints (`curl` — Terminal 2)
+### 10.4 Step 2 — Verify CDE Ingestion, COV Deduplication & DT REST Endpoints (PowerShell `curl.exe` — Terminal 2)
 
 > **Gateway vs. Direct API:** Replace `http://localhost:8088` with `https://isems-office-cde.somesolutions.xyz` for Cloudflare Tunnel, or `http://localhost:8095` to call `cde-building-api` directly without Kong (omit `-H "X-API-Key: ..."` when calling `:8095` directly).
 >
-> **Windows PowerShell tip:** Run the `curl` blocks below in **Git Bash / WSL**, or in PowerShell pipe the JSON via stdin: `'{"Boys_School":{"System Status":{...}}}' | curl.exe -s -X POST http://localhost:8088/v1/niagara/power-status -H "Content-Type: application/json" -H "X-API-Key: cde-building-power-key-2026" --data-binary "@-"`.
+> Uses PowerShell here-strings (`@' ... '@`) piped into `curl.exe --data-binary "@-"` so Windows PowerShell 5.1 preserves JSON spaces (`"System Status"`) cleanly.
+>
+> **Simulation / Dry-Run Tip:** Add `-H "X-Simulated: true"` to any `POST` below to mark events as simulated (routed to the isolated simulated stream and excluded from production iMOPS alerts and Gold KPIs).
 
 #### 1. Health Check (verify `mqtt_publish_enabled: true`)
 
-```bash
-curl -s http://localhost:8095/health
+```powershell
+curl.exe -s http://localhost:8095/health
 ```
 
 #### 2. Ingest Initial Healthy Snapshot — Boys School
 
-```bash
-curl -s -X POST http://localhost:8088/v1/niagara/power-status \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: cde-building-power-key-2026" \
-  -d '{
-    "Boys_School": {
-      "System Status": {
-        "Main_SCECO_Input_L1": "Phase Available",
-        "Main_SCECO_Input_L2": "Phase Available",
-        "Main_SCECO_Input_L3": "Phase Available",
-        "UPS_Output_L1": "Phase Available",
-        "UPS_Output_L2": "Phase Available",
-        "UPS_Output_L3": "Phase Available",
-        "Fire_Alarm_Status": "Normal",
-        "Fire_Alarm_Panel_Power_Status": "Power Available"
-      }
+```powershell
+@'
+{
+  "Boys_School": {
+    "System Status": {
+      "Main_SCECO_Input_L1": "Phase Available",
+      "Main_SCECO_Input_L2": "Phase Available",
+      "Main_SCECO_Input_L3": "Phase Available",
+      "UPS_Output_L1": "Phase Available",
+      "UPS_Output_L2": "Phase Available",
+      "UPS_Output_L3": "Phase Available",
+      "Fire_Alarm_Status": "Normal",
+      "Fire_Alarm_Panel_Power_Status": "Power Available"
     }
-  }'
+  }
+}
+'@ | curl.exe -s -X POST http://localhost:8088/v1/niagara/power-status -H "Content-Type: application/json" -H "X-API-Key: cde-building-power-key-2026" --data-binary "@-"
 ```
 
 **Expected:** `"state_changes_detected": 8`, `"overall_status": "NORMAL"`, `"power_mode": "MAINS"`. Terminal 1 immediately receives the retained snapshot on `schools/MOE_BOYS_SCHOOL/power/status` plus 8 initial COV events.
 
 #### 3. Re-Send Identical 10-Second Heartbeat (Verify COV Deduplication)
 
-Run the exact same `curl` command again.
+Run the exact same command from Step 2 again.
 
 **Expected:** `"state_changes_detected": 0`, `"changed_points": []`, `"mqtt_published_topics": []`. `silver.sensor_latest_status.last_heartbeat_at` updates, with **zero duplicate rows** in `silver.fact_power_events` and **zero redundant MQ messages** in Terminal 1.
 
 #### 4. Ingest Healthy Snapshot — Girls School
 
-```bash
-curl -s -X POST http://localhost:8088/v1/niagara/power-status \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: cde-building-power-key-2026" \
-  -d '{
-    "Girls_School": {
-      "System Status": {
-        "Main_SCECO_Input_L1": "Phase Available",
-        "Main_SCECO_Input_L2": "Phase Available",
-        "Main_SCECO_Input_L3": "Phase Available",
-        "UPS_Output_L1": "Phase Available",
-        "UPS_Output_L2": "Phase Available",
-        "UPS_Output_L3": "Phase Available",
-        "Fire_Alarm_Status": "Normal",
-        "Fire_Alarm_Panel_Power_Status": "Power Available"
-      }
+```powershell
+@'
+{
+  "Girls_School": {
+    "System Status": {
+      "Main_SCECO_Input_L1": "Phase Available",
+      "Main_SCECO_Input_L2": "Phase Available",
+      "Main_SCECO_Input_L3": "Phase Available",
+      "UPS_Output_L1": "Phase Available",
+      "UPS_Output_L2": "Phase Available",
+      "UPS_Output_L3": "Phase Available",
+      "Fire_Alarm_Status": "Normal",
+      "Fire_Alarm_Panel_Power_Status": "Power Available"
     }
-  }'
+  }
+}
+'@ | curl.exe -s -X POST http://localhost:8088/v1/niagara/power-status -H "Content-Type: application/json" -H "X-API-Key: cde-building-power-key-2026" --data-binary "@-"
 ```
 
 #### 5. Simulate Utility Mains Phase L1 Loss → Verify `ON_UPS_BATTERY` & Live MQ Push
 
-```bash
-curl -s -X POST http://localhost:8088/v1/niagara/power-status \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: cde-building-power-key-2026" \
-  -d '{
-    "Boys_School": {
-      "System Status": {
-        "Main_SCECO_Input_L1": "Phase Failure",
-        "Main_SCECO_Input_L2": "Phase Available",
-        "Main_SCECO_Input_L3": "Phase Available",
-        "UPS_Output_L1": "Phase Available",
-        "UPS_Output_L2": "Phase Available",
-        "UPS_Output_L3": "Phase Available",
-        "Fire_Alarm_Status": "Normal",
-        "Fire_Alarm_Panel_Power_Status": "Power Available"
-      }
+```powershell
+@'
+{
+  "Boys_School": {
+    "System Status": {
+      "Main_SCECO_Input_L1": "Phase Failure",
+      "Main_SCECO_Input_L2": "Phase Available",
+      "Main_SCECO_Input_L3": "Phase Available",
+      "UPS_Output_L1": "Phase Available",
+      "UPS_Output_L2": "Phase Available",
+      "UPS_Output_L3": "Phase Available",
+      "Fire_Alarm_Status": "Normal",
+      "Fire_Alarm_Panel_Power_Status": "Power Available"
     }
-  }'
+  }
+}
+'@ | curl.exe -s -X POST http://localhost:8088/v1/niagara/power-status -H "Content-Type: application/json" -H "X-API-Key: cde-building-power-key-2026" --data-binary "@-"
 ```
 
 **Expected:** `"state_changes_detected": 1`, `"changed_points": ["Main_SCECO_Input_L1"]`, `"power_mode": "ON_UPS_BATTERY"`, `"overall_status": "WARNING"`. Terminal 1 immediately receives `schools/MOE_BOYS_SCHOOL/power/status` and `schools/MOE_BOYS_SCHOOL/power/MOE-BOYS-SCECO-L1/events`.
 
 #### 6. Simulate Fire Alarm Trigger → Verify `CRITICAL` & `fire_alarm_active: true`
 
-```bash
-curl -s -X POST http://localhost:8088/v1/niagara/power-status \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: cde-building-power-key-2026" \
-  -d '{
-    "Boys_School": {
-      "System Status": {
-        "Main_SCECO_Input_L1": "Phase Failure",
-        "Main_SCECO_Input_L2": "Phase Available",
-        "Main_SCECO_Input_L3": "Phase Available",
-        "UPS_Output_L1": "Phase Available",
-        "UPS_Output_L2": "Phase Available",
-        "UPS_Output_L3": "Phase Available",
-        "Fire_Alarm_Status": "Alarm",
-        "Fire_Alarm_Panel_Power_Status": "Power Available"
-      }
+```powershell
+@'
+{
+  "Boys_School": {
+    "System Status": {
+      "Main_SCECO_Input_L1": "Phase Failure",
+      "Main_SCECO_Input_L2": "Phase Available",
+      "Main_SCECO_Input_L3": "Phase Available",
+      "UPS_Output_L1": "Phase Available",
+      "UPS_Output_L2": "Phase Available",
+      "UPS_Output_L3": "Phase Available",
+      "Fire_Alarm_Status": "Alarm",
+      "Fire_Alarm_Panel_Power_Status": "Power Available"
     }
-  }'
+  }
+}
+'@ | curl.exe -s -X POST http://localhost:8088/v1/niagara/power-status -H "Content-Type: application/json" -H "X-API-Key: cde-building-power-key-2026" --data-binary "@-"
 ```
 
 **Expected:** `"overall_status": "CRITICAL"`, `"fire_alarm_active": true`, `"changed_points": ["Fire_Alarm_Status"]`.
 
+#### 6b. Restore Back to Healthy (Verify Recovery Push)
+
+Re-run the **Step 2** healthy Boys School command above.
+
+**Expected:** `"state_changes_detected": 2`, `"overall_status": "NORMAL"`, `"power_mode": "MAINS"`, `"fire_alarm_active": false`. Terminal 1 immediately receives the recovered `NORMAL` snapshot on `schools/MOE_BOYS_SCHOOL/power/status`.
+
 #### 7. Query Digital Twin REST Snapshots (Initial Load & Reconciliation)
 
-```bash
-# Single school 8-point aggregated snapshot
-curl -s http://localhost:8088/v1/schools/MOE_BOYS_SCHOOL/power-status \
-  -H "X-API-Key: cde-building-power-key-2026"
+```powershell
+# Boys School 8-point aggregated snapshot
+curl.exe -s http://localhost:8088/v1/schools/MOE_BOYS_SCHOOL/power-status -H "X-API-Key: cde-building-power-key-2026"
+
+# Girls School 8-point aggregated snapshot
+curl.exe -s http://localhost:8088/v1/schools/MOE_GIRLS_SCHOOL/power-status -H "X-API-Key: cde-building-power-key-2026"
 
 # All schools summary (Boys + Girls in one call)
-curl -s http://localhost:8088/v1/schools/power-status \
-  -H "X-API-Key: cde-building-power-key-2026"
+curl.exe -s http://localhost:8088/v1/schools/power-status -H "X-API-Key: cde-building-power-key-2026"
+
+# Sensor inventory & individual point status (with Brick context)
+curl.exe -s "http://localhost:8088/v1/sensors?school_id=MOE_BOYS_SCHOOL" -H "X-API-Key: cde-building-power-key-2026"
+curl.exe -s http://localhost:8088/v1/sensors/MOE-BOYS-SCECO-L1/status -H "X-API-Key: cde-building-power-key-2026"
 ```
 
 #### 8. Verify Data Mart History, Gold Rollups & Knowledge Graph Topology
 
-```bash
+```powershell
 # Historical COV power/fire events in Silver
-curl -s "http://localhost:8088/v1/power-events?school_id=MOE_BOYS_SCHOOL&limit=20" \
-  -H "X-API-Key: cde-building-power-key-2026"
+curl.exe -s "http://localhost:8088/v1/power-events?school_id=MOE_BOYS_SCHOOL&limit=20" -H "X-API-Key: cde-building-power-key-2026"
 
-# Gold Data Mart hourly rollups
-curl -s "http://localhost:8088/v1/datamart/schools/MOE_BOYS_SCHOOL/summary?granularity=HOURLY" \
-  -H "X-API-Key: cde-building-power-key-2026"
+# Gold Data Mart hourly / daily rollups (outage counts & downtime seconds)
+curl.exe -s "http://localhost:8088/v1/datamart/schools/MOE_BOYS_SCHOOL/summary?granularity=HOURLY" -H "X-API-Key: cde-building-power-key-2026"
 
 # Brick Knowledge Graph downstream impact (Main_SCECO_Incomer -> Main_UPS -> Fire_Alarm_Panel)
-curl -s "http://localhost:8088/v1/kg/assets/urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_SCECO_Incomer/impact" \
-  -H "X-API-Key: cde-building-power-key-2026"
+curl.exe -s "http://localhost:8088/v1/kg/assets/urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_SCECO_Incomer/impact" -H "X-API-Key: cde-building-power-key-2026"
+
+# Brick Knowledge Graph upstream root-cause (Fire_Alarm_Panel -> Main_UPS -> Main_SCECO_Incomer)
+curl.exe -s "http://localhost:8088/v1/kg/assets/urn:brick:site:MOE_BOYS_SCHOOL:equip:Fire_Alarm_Panel/root-cause" -H "X-API-Key: cde-building-power-key-2026"
 ```
+
+*(Interactive Swagger UI for all endpoints: `http://localhost:8095/docs`.)*
 
 #### 9. Verify MQ Retained Snapshot on Fresh Digital Twin Connect
 

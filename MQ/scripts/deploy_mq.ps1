@@ -1,6 +1,12 @@
 # =============================================================================
 #  deploy_mq.ps1 — Initialize Dynamic Security and launch Mosquitto + Cedalo UI
+#  Usage:
+#    .\MQ\scripts\deploy_mq.ps1
+#    .\MQ\scripts\deploy_mq.ps1 -ResetSecurity   # Backup & re-init dynamic-security.json from .env
 # =============================================================================
+param(
+    [switch]$ResetSecurity
+)
 $ErrorActionPreference = "Stop"
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -80,9 +86,15 @@ if (-not (Test-Path $mmcConfigPath)) {
     [System.IO.File]::WriteAllText($mmcConfigPath, $defaultConfig, $utf8NoBom)
 }
 
-# 4. Initialize Mosquitto Dynamic Security file on first run
+# 4. Initialize Mosquitto Dynamic Security file on first run (or when -ResetSecurity is passed)
 $dynsecPath = Join-Path $mosquittoDataDir "dynamic-security.json"
 $firstInit = $false
+if ($ResetSecurity -and (Test-Path $dynsecPath)) {
+    $backupPath = "${dynsecPath}.bak.$(Get-Date -Format 'yyyyMMddHHmmss')"
+    Write-Host "[!] -ResetSecurity specified: backing up existing dynamic-security.json to $backupPath" -ForegroundColor Yellow
+    Copy-Item $dynsecPath $backupPath -Force
+    Remove-Item $dynsecPath -Force
+}
 if (-not (Test-Path $dynsecPath)) {
     $firstInit = $true
     Write-Host "[+] Initializing Mosquitto Dynamic Security (admin user: $mqttAdminUser)..." -ForegroundColor Yellow
@@ -101,56 +113,65 @@ if (-not (Test-Path $dynsecPath)) {
         eclipse-mosquitto:2 sh -c 'chown -R 1883:1883 /mosquitto/data /mosquitto/log'
 }
 
-# 5. Launch containers
+# 5. Launch (or recreate if reset) containers
 Write-Host "[+] Starting containers via docker compose..." -ForegroundColor Yellow
-docker compose up -d
+if ($ResetSecurity) {
+    docker compose up -d --force-recreate
+} else {
+    docker compose up -d
+}
 if ($LASTEXITCODE -ne 0) { throw "docker compose up failed." }
 
-# 6. Wait for Mosquitto and ensure default ACLs & cde-publisher exist (idempotent)
-Write-Host "[+] Waiting for cde-mosquitto to accept connections..." -ForegroundColor Yellow
+# 6. Wait for Mosquitto and verify admin auth (idempotent)
+Write-Host "[+] Waiting for cde-mosquitto to accept admin connections as '$mqttAdminUser'..." -ForegroundColor Yellow
 $ready = $false
+$lastDynsecOut = ""
 for ($i = 0; $i -lt 20; $i++) {
     $ErrorActionPreference = "Continue"
-    docker exec cde-mosquitto mosquitto_ctrl -h localhost -p 1883 -u $mqttAdminUser -P $mqttAdminPassword dynsec listRoles *> $null
+    $lastDynsecOut = (docker exec cde-mosquitto mosquitto_ctrl -h localhost -p 1883 -u $mqttAdminUser -P $mqttAdminPassword dynsec listRoles 2>&1) | Out-String
     $rc = $LASTEXITCODE
     $ErrorActionPreference = "Stop"
-    if ($rc -eq 0) {
+    if ($rc -eq 0 -and $lastDynsecOut -notmatch "Not authorized") {
         $ready = $true
         break
     }
     Start-Sleep -Seconds 1
 }
-if (-not $ready) { throw "Timed out waiting for cde-mosquitto." }
+if (-not $ready) {
+    Write-Host "[ERROR] Could not authenticate to cde-mosquitto as '$mqttAdminUser'!" -ForegroundColor Red
+    Write-Host $lastDynsecOut.Trim() -ForegroundColor DarkYellow
+    Write-Host "Hint: Your existing MQ\mosquitto\data\dynamic-security.json does not match MQ\.env (MQTT_ADMIN_USER=$mqttAdminUser)." -ForegroundColor Yellow
+    Write-Host "Fix:  Re-run with -ResetSecurity to back up and re-initialize dynamic-security.json from MQ\.env:" -ForegroundColor Cyan
+    Write-Host "      .\MQ\scripts\deploy_mq.ps1 -ResetSecurity" -ForegroundColor Cyan
+    exit 1
+}
 
-$ErrorActionPreference = "Continue"
-$rolesOutput = docker exec cde-mosquitto mosquitto_ctrl -h localhost -p 1883 -u $mqttAdminUser -P $mqttAdminPassword dynsec listRoles 2>$null
-$ErrorActionPreference = "Stop"
+function Invoke-Dynsec {
+    param([string[]]$DynArgs)
+    $ErrorActionPreference = "Continue"
+    $out = (docker exec cde-mosquitto mosquitto_ctrl -h localhost -p 1883 -u $mqttAdminUser -P $mqttAdminPassword dynsec @DynArgs 2>&1) | Out-String
+    $ErrorActionPreference = "Stop"
+    if ($out -match "Not authorized|Error:") {
+        Write-Host "  [WARN] dynsec $($DynArgs -join ' '): $($out.Trim())" -ForegroundColor Yellow
+    }
+    return $out
+}
+
+$rolesOutput = Invoke-Dynsec @("listRoles")
 $hasPublisherRole = ($rolesOutput -split "`r?`n") -contains "cde-publisher"
 
 if ($firstInit -or -not $hasPublisherRole) {
     Write-Host "[+] Setting default ACLs (publishClientSend=deny, subscribe=deny, publishClientReceive=allow)..." -ForegroundColor Yellow
-    docker exec `
-        -e "MQTT_ADMIN_USER=$mqttAdminUser" `
-        -e "MQTT_ADMIN_PASSWORD=$mqttAdminPassword" `
-        cde-mosquitto sh -c '
-            mosquitto_ctrl -h localhost -p 1883 -u "$MQTT_ADMIN_USER" -P "$MQTT_ADMIN_PASSWORD" dynsec setDefaultACLAccess publishClientSend deny
-            mosquitto_ctrl -h localhost -p 1883 -u "$MQTT_ADMIN_USER" -P "$MQTT_ADMIN_PASSWORD" dynsec setDefaultACLAccess publishClientReceive allow
-            mosquitto_ctrl -h localhost -p 1883 -u "$MQTT_ADMIN_USER" -P "$MQTT_ADMIN_PASSWORD" dynsec setDefaultACLAccess subscribe deny
-            mosquitto_ctrl -h localhost -p 1883 -u "$MQTT_ADMIN_USER" -P "$MQTT_ADMIN_PASSWORD" dynsec setDefaultACLAccess unsubscribe allow
-        '
+    Invoke-Dynsec @("setDefaultACLAccess", "publishClientSend", "deny") | Out-Null
+    Invoke-Dynsec @("setDefaultACLAccess", "publishClientReceive", "allow") | Out-Null
+    Invoke-Dynsec @("setDefaultACLAccess", "subscribe", "deny") | Out-Null
+    Invoke-Dynsec @("setDefaultACLAccess", "unsubscribe", "allow") | Out-Null
 
     Write-Host "[+] Creating internal publisher role 'cde-publisher' (publish cde/#) and client '$mqttPublisherUser'..." -ForegroundColor Yellow
-    docker exec `
-        -e "MQTT_ADMIN_USER=$mqttAdminUser" `
-        -e "MQTT_ADMIN_PASSWORD=$mqttAdminPassword" `
-        -e "MQTT_PUBLISHER_USER=$mqttPublisherUser" `
-        -e "MQTT_PUBLISHER_PASSWORD=$mqttPublisherPassword" `
-        cde-mosquitto sh -c '
-            mosquitto_ctrl -h localhost -p 1883 -u "$MQTT_ADMIN_USER" -P "$MQTT_ADMIN_PASSWORD" dynsec createRole cde-publisher || true
-            mosquitto_ctrl -h localhost -p 1883 -u "$MQTT_ADMIN_USER" -P "$MQTT_ADMIN_PASSWORD" dynsec addRoleACL cde-publisher publishClientSend "cde/#" allow || true
-            mosquitto_ctrl -h localhost -p 1883 -u "$MQTT_ADMIN_USER" -P "$MQTT_ADMIN_PASSWORD" dynsec createClient "$MQTT_PUBLISHER_USER" -p "$MQTT_PUBLISHER_PASSWORD" || true
-            mosquitto_ctrl -h localhost -p 1883 -u "$MQTT_ADMIN_USER" -P "$MQTT_ADMIN_PASSWORD" dynsec addClientRole "$MQTT_PUBLISHER_USER" cde-publisher || true
-        '
+    Invoke-Dynsec @("createRole", "cde-publisher") | Out-Null
+    Invoke-Dynsec @("addRoleACL", "cde-publisher", "publishClientSend", "cde/#", "allow") | Out-Null
+    Invoke-Dynsec @("createClient", $mqttPublisherUser, "-p", $mqttPublisherPassword) | Out-Null
+    Invoke-Dynsec @("addClientRole", $mqttPublisherUser, "cde-publisher") | Out-Null
 }
 
 Write-Host ""
