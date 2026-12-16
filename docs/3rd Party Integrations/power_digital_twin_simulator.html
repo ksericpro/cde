@@ -1,0 +1,788 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CDE Power Monitoring — Sample Digital Twin (REST Boot + Live MQ)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/mqtt@5.10.3/dist/mqtt.min.js"></script>
+  <style>
+    :root {
+      --bg-base: #0a0d14;
+      --bg-surface: rgba(17, 24, 39, 0.82);
+      --bg-card: rgba(24, 33, 52, 0.72);
+      --border-subtle: rgba(255, 255, 255, 0.08);
+      --accent-cyan: #00e5ff;
+      --accent-blue: #3b82f6;
+      --accent-emerald: #10b981;
+      --accent-amber: #f59e0b;
+      --accent-crimson: #ef4444;
+      --accent-slate: #64748b;
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+      --font-ui: 'Outfit', system-ui, sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: radial-gradient(circle at 18% 12%, #13203b 0%, var(--bg-base) 68%);
+      color: var(--text-main);
+      font-family: var(--font-ui);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      padding: 14px 26px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid var(--border-subtle);
+      background: rgba(10, 13, 20, 0.88);
+      backdrop-filter: blur(12px);
+      position: sticky;
+      top: 0;
+      z-index: 50;
+    }
+
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-logo {
+      width: 38px; height: 38px; border-radius: 9px;
+      background: linear-gradient(135deg, var(--accent-cyan), var(--accent-blue));
+      display: grid; place-items: center;
+      font-weight: 700; font-size: 1rem; color: #05101f;
+      box-shadow: 0 0 18px rgba(0, 229, 255, 0.35);
+    }
+    .brand h1 { font-size: 1.1rem; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .brand p { font-size: 0.78rem; color: var(--text-muted); margin-top: 2px; }
+    .pill {
+      font-size: 0.7rem; padding: 2px 9px; border-radius: 999px;
+      font-family: var(--font-mono); font-weight: 500;
+      border: 1px solid var(--border-subtle);
+    }
+    .pill-cyan { background: rgba(0, 229, 255, 0.14); color: var(--accent-cyan); border-color: rgba(0, 229, 255, 0.32); }
+    .pill-green { background: rgba(16, 185, 129, 0.16); color: #34d399; border-color: rgba(16, 185, 129, 0.35); }
+    .pill-amber { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border-color: rgba(245, 158, 11, 0.35); }
+    .pill-red { background: rgba(239, 68, 68, 0.18); color: #f87171; border-color: rgba(239, 68, 68, 0.4); }
+    .pill-slate { background: rgba(100, 116, 139, 0.2); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.35); }
+
+    .header-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .conn-chip {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 6px 12px; border-radius: 8px; font-size: 0.78rem;
+      background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-slate); }
+    .dot.ok { background: var(--accent-emerald); box-shadow: 0 0 8px var(--accent-emerald); }
+    .dot.warn { background: var(--accent-amber); box-shadow: 0 0 8px var(--accent-amber); }
+    .dot.err { background: var(--accent-crimson); box-shadow: 0 0 8px var(--accent-crimson); }
+
+    main {
+      max-width: 1460px; width: 100%; margin: 0 auto;
+      padding: 20px 26px 36px; display: flex; flex-direction: column; gap: 18px;
+    }
+
+    /* Connection Configuration Panel */
+    .config-panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 14px;
+      padding: 16px 18px;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .config-top {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+    }
+    .preset-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .preset-label { font-size: 0.78rem; color: var(--text-muted); margin-right: 4px; }
+
+    .btn {
+      font-family: var(--font-ui); font-size: 0.8rem; font-weight: 600;
+      padding: 7px 13px; border-radius: 8px; cursor: pointer;
+      border: 1px solid var(--border-subtle); background: rgba(255, 255, 255, 0.06);
+      color: var(--text-main); transition: all 0.16s ease;
+    }
+    .btn:hover { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.22); }
+    .btn-primary {
+      background: linear-gradient(135deg, #00c4df, #2563eb); border-color: transparent; color: #fff;
+    }
+    .btn-primary:hover { filter: brightness(1.1); }
+    .btn-danger { background: rgba(239, 68, 68, 0.18); border-color: rgba(239, 68, 68, 0.4); color: #fca5a5; }
+    .btn-amber { background: rgba(245, 158, 11, 0.18); border-color: rgba(245, 158, 11, 0.4); color: #fcd34d; }
+    .btn-emerald { background: rgba(16, 185, 129, 0.18); border-color: rgba(16, 185, 129, 0.4); color: #6ee7b7; }
+    .btn-active { border-color: var(--accent-cyan); color: var(--accent-cyan); background: rgba(0, 229, 255, 0.12); }
+
+    .config-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      gap: 10px;
+    }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: 0.72rem; color: var(--text-muted); font-family: var(--font-mono); }
+    .field input {
+      background: rgba(9, 13, 22, 0.85); color: var(--text-main);
+      border: 1px solid var(--border-subtle); border-radius: 7px;
+      padding: 7px 10px; font-family: var(--font-mono); font-size: 0.78rem;
+      outline: none;
+    }
+    .field input:focus { border-color: var(--accent-cyan); }
+
+    /* Schools 2-Column Digital Twin Grid */
+    .schools-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(560px, 1fr));
+      gap: 18px;
+    }
+    @media (max-width: 640px) {
+      .schools-grid { grid-template-columns: 1fr; }
+    }
+
+    .school-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 16px;
+      padding: 18px 20px;
+      display: flex; flex-direction: column; gap: 14px;
+      position: relative;
+      transition: border-color 0.25s ease, box-shadow 0.25s ease;
+    }
+    .school-card.status-NORMAL { border-color: rgba(16, 185, 129, 0.35); }
+    .school-card.status-WARNING { border-color: rgba(245, 158, 11, 0.55); box-shadow: 0 0 24px rgba(245, 158, 11, 0.12); }
+    .school-card.status-CRITICAL { border-color: rgba(239, 68, 68, 0.75); box-shadow: 0 0 28px rgba(239, 68, 68, 0.22); }
+    .school-card.status-OFFLINE { border-color: rgba(148, 163, 184, 0.35); }
+
+    @keyframes mqFlash {
+      0% { box-shadow: 0 0 0 2px rgba(0, 229, 255, 0.9), 0 0 28px rgba(0, 229, 255, 0.35); }
+      100% { box-shadow: none; }
+    }
+    .school-card.mq-flash { animation: mqFlash 0.9s ease-out; }
+
+    .school-head {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .school-title h2 { font-size: 1.15rem; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .school-meta {
+      font-size: 0.74rem; color: var(--text-muted); font-family: var(--font-mono); margin-top: 4px;
+      display: flex; gap: 12px; flex-wrap: wrap;
+    }
+    .school-badges { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+
+    /* SVG Power-Flow Digital Twin Schematic */
+    .schematic-box {
+      background: rgba(7, 11, 19, 0.72);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 12px 10px 8px;
+    }
+    .schematic-box svg { width: 100%; height: 112px; display: block; }
+    @keyframes flowDash {
+      to { stroke-dashoffset: -24; }
+    }
+    .wire-energized { stroke: #10b981; stroke-width: 3; stroke-dasharray: 6 6; animation: flowDash 0.9s linear infinite; }
+    .wire-battery { stroke: #f59e0b; stroke-width: 3; stroke-dasharray: 6 6; animation: flowDash 1.1s linear infinite; }
+    .wire-fault { stroke: #ef4444; stroke-width: 3; stroke-dasharray: 4 6; }
+    .wire-offline { stroke: #475569; stroke-width: 2.5; stroke-dasharray: 3 5; }
+
+    /* 8-Point Telemetry Grid */
+    .points-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 9px;
+    }
+    .point-item {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 9px 11px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .point-left { min-width: 0; }
+    .point-name {
+      font-size: 0.78rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .point-raw {
+      font-size: 0.7rem; color: var(--text-muted); font-family: var(--font-mono); margin-top: 2px;
+    }
+    .point-status {
+      font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700;
+      padding: 3px 8px; border-radius: 6px; white-space: nowrap;
+    }
+    .st-ON, .st-NORMAL { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.35); }
+    .st-OFF, .st-ALARM { background: rgba(239, 68, 68, 0.2); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.45); }
+    .st-UNKNOWN { background: rgba(100, 116, 139, 0.22); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.35); }
+
+    /* Quick Simulation Strip inside School Card */
+    .sim-strip {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      padding-top: 8px; border-top: 1px dashed var(--border-subtle);
+    }
+    .sim-label { font-size: 0.72rem; color: var(--text-muted); font-family: var(--font-mono); }
+    .sim-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
+    .sim-buttons .btn { padding: 4px 9px; font-size: 0.72rem; }
+
+    /* Live Protocol Event Log */
+    .log-panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 14px;
+      padding: 14px 18px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .log-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .log-head h3 { font-size: 0.92rem; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+    .log-stream {
+      background: rgba(6, 9, 16, 0.85);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 10px 12px;
+      height: 210px;
+      overflow-y: auto;
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      line-height: 1.55;
+    }
+    .log-line { display: flex; gap: 8px; padding: 2px 0; border-bottom: 1px solid rgba(255,255,255,0.03); }
+    .log-ts { color: #64748b; flex-shrink: 0; }
+    .log-tag { font-weight: 700; flex-shrink: 0; width: 78px; }
+    .tag-REST { color: #60a5fa; }
+    .tag-MQ-SNAP { color: #00e5ff; }
+    .tag-MQ-EVT { color: #fbbf24; }
+    .tag-SIM { color: #c084fc; }
+    .tag-ERR { color: #f87171; }
+    .tag-SYS { color: #34d399; }
+    .log-msg { color: #e2e8f0; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="brand-logo">DT</div>
+      <div>
+        <h1>
+          MoE Schools Power Digital Twin
+          <span class="pill pill-cyan">REST Boot + Live MQTT</span>
+        </h1>
+        <p>Initializes via CDE REST API (<code>GET /v1/schools/power-status</code>) &amp; auto-refreshes via Mosquitto MQ (<code>schools/+/power/#</code>)</p>
+      </div>
+    </div>
+    <div class="header-status">
+      <div class="conn-chip" title="Tier 2 REST API Boot & Reconciliation">
+        <span id="restDot" class="dot"></span>
+        <span id="restStatusText">REST: Idle</span>
+      </div>
+      <div class="conn-chip" title="Tier 1 Real-Time Mosquitto MQTT over WebSockets">
+        <span id="mqDot" class="dot"></span>
+        <span id="mqStatusText">MQ: Disconnected</span>
+      </div>
+      <div class="conn-chip" title="Auto REST Reconciliation Countdown">
+        <span id="reconcileText">Sync: OFF</span>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Connection Bar -->
+    <section class="config-panel">
+      <div class="config-top">
+        <div class="preset-group">
+          <span class="preset-label">Preset:</span>
+          <button class="btn btn-active" id="presetLocal" onclick="applyPreset('local')">Local Docker (Kong :8088 + WS :9002)</button>
+          <button class="btn" id="presetDirect" onclick="applyPreset('direct')">Direct API (:8095 + WS :9002)</button>
+          <button class="btn" id="presetProd" onclick="applyPreset('prod')">Production Cloudflare (HTTPS + WSS :443)</button>
+        </div>
+        <div class="preset-group">
+          <button class="btn btn-primary" onclick="connectAll()">1. Init API &amp; Connect MQ</button>
+          <button class="btn" onclick="fetchInitialFromRest('manual')">Sync REST Now</button>
+          <button class="btn btn-danger" onclick="disconnectMq()">Disconnect MQ</button>
+        </div>
+      </div>
+
+      <div class="config-grid">
+        <div class="field">
+          <label>CDE REST API Base URL</label>
+          <input id="apiBaseUrl" value="http://localhost:8088" />
+        </div>
+        <div class="field">
+          <label>X-API-Key (blank for :8095 direct)</label>
+          <input id="apiKey" value="cde-building-power-key-2026" />
+        </div>
+        <div class="field">
+          <label>MQ WebSocket Broker URL</label>
+          <input id="mqUrl" value="ws://127.0.0.1:9002" />
+        </div>
+        <div class="field">
+          <label>MQ Username (read-only)</label>
+          <input id="mqUser" value="dt-power-sub" />
+        </div>
+        <div class="field">
+          <label>MQ Password</label>
+          <input id="mqPass" type="password" value="DtPowerSub!2026" />
+        </div>
+        <div class="field">
+          <label>REST Reconcile Interval (sec, 0=off)</label>
+          <input id="reconcileSec" type="number" min="0" value="30" />
+        </div>
+      </div>
+    </section>
+
+    <!-- Twin School Cards -->
+    <section class="schools-grid" id="schoolsGrid">
+      <!-- Populated dynamically for MOE_BOYS_SCHOOL and MOE_GIRLS_SCHOOL -->
+    </section>
+
+    <!-- Live Event & Protocol Log -->
+    <section class="log-panel">
+      <div class="log-head">
+        <h3>
+          Live Telemetry &amp; Protocol Stream
+          <span class="pill pill-slate" id="msgCounter">0 messages</span>
+        </h3>
+        <button class="btn" onclick="clearLog()">Clear Log</button>
+      </div>
+      <div class="log-stream" id="logStream"></div>
+    </section>
+  </main>
+
+  <script>
+    const SCHOOLS = [
+      { id: "MOE_BOYS_SCHOOL", name: "Boys School", vendorKey: "Boys_School" },
+      { id: "MOE_GIRLS_SCHOOL", name: "Girls School", vendorKey: "Girls_School" },
+    ];
+
+    const POINT_ORDER = [
+      { key: "Main_SCECO_Input_L1", label: "Main SCECO L1" },
+      { key: "UPS_Output_L1", label: "UPS Output L1" },
+      { key: "Main_SCECO_Input_L2", label: "Main SCECO L2" },
+      { key: "UPS_Output_L2", label: "UPS Output L2" },
+      { key: "Main_SCECO_Input_L3", label: "Main SCECO L3" },
+      { key: "UPS_Output_L3", label: "UPS Output L3" },
+      { key: "Fire_Alarm_Status", label: "Fire Alarm Status" },
+      { key: "Fire_Alarm_Panel_Power_Status", label: "FACP Power Status" },
+    ];
+
+    const stateBySchool = {};
+    let mqttClient = null;
+    let reconcileTimer = null;
+    let reconcileCountdown = 0;
+    let totalMessages = 0;
+
+    function nowTimeStr() {
+      return new Date().toISOString().split("T")[1].slice(0, 8) + "Z";
+    }
+
+    function appendLog(tag, message) {
+      totalMessages += 1;
+      document.getElementById("msgCounter").textContent = `${totalMessages} messages`;
+      const stream = document.getElementById("logStream");
+      const row = document.createElement("div");
+      row.className = "log-line";
+      row.innerHTML = `<span class="log-ts">${nowTimeStr()}</span><span class="log-tag tag-${tag}">[${tag}]</span><span class="log-msg"></span>`;
+      row.querySelector(".log-msg").textContent = message;
+      stream.prepend(row);
+      while (stream.children.length > 150) stream.removeChild(stream.lastChild);
+    }
+
+    function clearLog() {
+      document.getElementById("logStream").innerHTML = "";
+      totalMessages = 0;
+      document.getElementById("msgCounter").textContent = "0 messages";
+    }
+
+    function setRestIndicator(state, text) {
+      document.getElementById("restDot").className = `dot ${state}`;
+      document.getElementById("restStatusText").textContent = `REST: ${text}`;
+    }
+
+    function setMqIndicator(state, text) {
+      document.getElementById("mqDot").className = `dot ${state}`;
+      document.getElementById("mqStatusText").textContent = `MQ: ${text}`;
+    }
+
+    function applyPreset(name) {
+      ["presetLocal", "presetDirect", "presetProd"].forEach(id => {
+        document.getElementById(id).classList.remove("btn-active");
+      });
+      if (name === "local") {
+        document.getElementById("presetLocal").classList.add("btn-active");
+        document.getElementById("apiBaseUrl").value = "http://localhost:8088";
+        document.getElementById("apiKey").value = "cde-building-power-key-2026";
+        document.getElementById("mqUrl").value = "ws://127.0.0.1:9002";
+        document.getElementById("mqUser").value = "dt-power-sub";
+        document.getElementById("mqPass").value = "DtPowerSub!2026";
+      } else if (name === "direct") {
+        document.getElementById("presetDirect").classList.add("btn-active");
+        document.getElementById("apiBaseUrl").value = "http://localhost:8095";
+        document.getElementById("apiKey").value = "";
+        document.getElementById("mqUrl").value = "ws://127.0.0.1:9002";
+        document.getElementById("mqUser").value = "dt-power-sub";
+        document.getElementById("mqPass").value = "DtPowerSub!2026";
+      } else if (name === "prod") {
+        document.getElementById("presetProd").classList.add("btn-active");
+        document.getElementById("apiBaseUrl").value = "https://isems-office-cde.somesolutions.xyz";
+        document.getElementById("apiKey").value = "cde-building-power-key-2026";
+        document.getElementById("mqUrl").value = "wss://isems-office-cde-mq.somesolutions.xyz:443";
+        document.getElementById("mqUser").value = "dt-power-sub";
+        document.getElementById("mqPass").value = "";
+      }
+      appendLog("SYS", `Switched connection preset to '${name}'. Click "1. Init API & Connect MQ" to reconnect.`);
+    }
+
+    function badgeClassForOverall(status) {
+      if (status === "NORMAL") return "pill-green";
+      if (status === "WARNING") return "pill-amber";
+      if (status === "CRITICAL") return "pill-red";
+      return "pill-slate";
+    }
+
+    function buildSchematicSvg(snap) {
+      const pts = snap?.points || {};
+      const isStale = !snap || snap.is_stale;
+      const scecoStatuses = ["Main_SCECO_Input_L1", "Main_SCECO_Input_L2", "Main_SCECO_Input_L3"].map(k => pts[k]?.status || "UNKNOWN");
+      const upsStatuses = ["UPS_Output_L1", "UPS_Output_L2", "UPS_Output_L3"].map(k => pts[k]?.status || "UNKNOWN");
+      const facpAlarm = pts["Fire_Alarm_Status"]?.status || "UNKNOWN";
+      const facpPower = pts["Fire_Alarm_Panel_Power_Status"]?.status || "UNKNOWN";
+
+      const scecoOk = !isStale && scecoStatuses.every(s => s === "ON");
+      const scecoFault = !isStale && scecoStatuses.some(s => s === "OFF");
+      const upsOk = !isStale && upsStatuses.every(s => s === "ON");
+      const upsFault = !isStale && upsStatuses.some(s => s === "OFF");
+      const fireCrit = !isStale && facpAlarm === "ALARM";
+      const facpPwrFault = !isStale && facpPower === "OFF";
+
+      const scecoStroke = isStale ? "#64748b" : scecoFault ? "#f59e0b" : scecoOk ? "#10b981" : "#64748b";
+      const upsStroke = isStale ? "#64748b" : upsFault ? "#ef4444" : snap.power_mode === "ON_UPS_BATTERY" ? "#f59e0b" : upsOk ? "#10b981" : "#64748b";
+      const facpStroke = isStale ? "#64748b" : fireCrit ? "#ef4444" : facpPwrFault ? "#f59e0b" : "#10b981";
+
+      const wire1 = isStale ? "wire-offline" : scecoFault ? "wire-fault" : scecoOk ? "wire-energized" : "wire-offline";
+      const wire2 = isStale ? "wire-offline" : (upsFault || facpPwrFault) ? "wire-fault" : snap.power_mode === "ON_UPS_BATTERY" ? "wire-battery" : upsOk ? "wire-energized" : "wire-offline";
+
+      return `
+        <svg viewBox="0 0 560 112" xmlns="http://www.w3.org/2000/svg">
+          <!-- Connection 1: SCECO -> UPS -->
+          <line x1="162" y1="56" x2="206" y2="56" class="${wire1}" />
+          <polygon points="204,50 214,56 204,62" fill="${scecoStroke}" />
+          <!-- Connection 2: UPS -> FACP -->
+          <line x1="352" y1="56" x2="396" y2="56" class="${wire2}" />
+          <polygon points="394,50 404,56 394,62" fill="${upsStroke}" />
+
+          <!-- Node 1: Main SCECO Incomer -->
+          <rect x="12" y="16" width="150" height="80" rx="10" fill="rgba(15,23,42,0.9)" stroke="${scecoStroke}" stroke-width="2" />
+          <text x="87" y="40" text-anchor="middle" fill="#f8fafc" font-size="11.5" font-weight="700" font-family="Outfit">Main SCECO Incomer</text>
+          <text x="87" y="58" text-anchor="middle" fill="#94a3b8" font-size="9.5" font-family="JetBrains Mono">3-Phase Utility</text>
+          <text x="87" y="79" text-anchor="middle" fill="${scecoStroke}" font-size="10.5" font-weight="700" font-family="JetBrains Mono">
+            L1:${scecoStatuses[0]} L2:${scecoStatuses[1]} L3:${scecoStatuses[2]}
+          </text>
+
+          <!-- Node 2: Main UPS -->
+          <rect x="214" y="16" width="138" height="80" rx="10" fill="rgba(15,23,42,0.9)" stroke="${upsStroke}" stroke-width="2" />
+          <text x="283" y="40" text-anchor="middle" fill="#f8fafc" font-size="11.5" font-weight="700" font-family="Outfit">Main UPS</text>
+          <text x="283" y="58" text-anchor="middle" fill="#94a3b8" font-size="9.5" font-family="JetBrains Mono">${snap?.power_mode || "UNKNOWN"}</text>
+          <text x="283" y="79" text-anchor="middle" fill="${upsStroke}" font-size="10.5" font-weight="700" font-family="JetBrains Mono">
+            L1:${upsStatuses[0]} L2:${upsStatuses[1]} L3:${upsStatuses[2]}
+          </text>
+
+          <!-- Node 3: Fire Alarm Panel -->
+          <rect x="404" y="16" width="144" height="80" rx="10" fill="${fireCrit ? 'rgba(127,29,29,0.55)' : 'rgba(15,23,42,0.9)'}" stroke="${facpStroke}" stroke-width="2" />
+          <text x="476" y="40" text-anchor="middle" fill="#f8fafc" font-size="11.5" font-weight="700" font-family="Outfit">Fire Alarm Panel</text>
+          <text x="476" y="59" text-anchor="middle" fill="${fireCrit ? '#fca5a5' : '#94a3b8'}" font-size="10" font-weight="700" font-family="JetBrains Mono">ALARM: ${facpAlarm}</text>
+          <text x="476" y="79" text-anchor="middle" fill="${facpPwrFault ? '#fbbf24' : '#34d399'}" font-size="10" font-family="JetBrains Mono">POWER: ${facpPower}</text>
+        </svg>
+      `;
+    }
+
+    function renderSchoolCard(schoolDef, snap, sourceLabel, flash = false) {
+      const cardId = `card-${schoolDef.id}`;
+      let card = document.getElementById(cardId);
+      if (!card) {
+        card = document.createElement("article");
+        card.id = cardId;
+        document.getElementById("schoolsGrid").appendChild(card);
+      }
+
+      const overall = snap?.overall_status || "OFFLINE";
+      const powerMode = snap?.power_mode || "UNKNOWN";
+      const fireActive = Boolean(snap?.fire_alarm_active);
+      const isStale = snap ? Boolean(snap.is_stale) : true;
+      const points = snap?.points || {};
+
+      card.className = `school-card status-${overall}`;
+      if (flash) {
+        void card.offsetWidth;
+        card.classList.add("mq-flash");
+      }
+
+      const pointsHtml = POINT_ORDER.map(p => {
+        const pt = points[p.key];
+        const st = pt?.status || "UNKNOWN";
+        const raw = pt?.raw ?? "No telemetry yet";
+        const sid = pt?.sensor_id || "";
+        return `
+          <div class="point-item" title="${sid} | ${pt?.brick_equipment_uri || ''}">
+            <div class="point-left">
+              <div class="point-name">${p.label}</div>
+              <div class="point-raw">${raw}</div>
+            </div>
+            <span class="point-status st-${st}">${st}</span>
+          </div>
+        `;
+      }).join("");
+
+      card.innerHTML = `
+        <div class="school-head">
+          <div class="school-title">
+            <h2>
+              ${schoolDef.name}
+              <span class="pill ${badgeClassForOverall(overall)}">${overall}</span>
+            </h2>
+            <div class="school-meta">
+              <span>ID: ${schoolDef.id}</span>
+              <span>Source: ${sourceLabel}</span>
+              <span>HB: ${snap?.last_heartbeat_at || "—"}</span>
+            </div>
+          </div>
+          <div class="school-badges">
+            <span class="pill ${powerMode === 'MAINS' ? 'pill-green' : powerMode === 'ON_UPS_BATTERY' ? 'pill-amber' : powerMode === 'UNKNOWN' ? 'pill-slate' : 'pill-red'}">${powerMode}</span>
+            ${fireActive ? '<span class="pill pill-red">FIRE ALARM ACTIVE</span>' : ''}
+            ${isStale ? '<span class="pill pill-slate">STALE / OFFLINE</span>' : ''}
+          </div>
+        </div>
+
+        <div class="schematic-box">${buildSchematicSvg(snap)}</div>
+
+        <div class="points-grid">${pointsHtml}</div>
+
+        <div class="sim-strip">
+          <span class="sim-label">Simulate via CDE API (POST /v1/niagara/power-status):</span>
+          <div class="sim-buttons">
+            <button class="btn btn-emerald" onclick="simulateScenario('${schoolDef.vendorKey}', 'normal')">Normal</button>
+            <button class="btn btn-amber" onclick="simulateScenario('${schoolDef.vendorKey}', 'sceco_fail')">SCECO L1 Fail</button>
+            <button class="btn btn-danger" onclick="simulateScenario('${schoolDef.vendorKey}', 'ups_fail')">UPS Outage</button>
+            <button class="btn btn-danger" onclick="simulateScenario('${schoolDef.vendorKey}', 'fire')">Fire Alarm</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderInitialPlaceholders() {
+      SCHOOLS.forEach(s => renderSchoolCard(s, null, "Waiting for REST init"));
+    }
+
+    function getRestHeaders(includeJson = false) {
+      const headers = {};
+      const apiKey = document.getElementById("apiKey").value.trim();
+      if (apiKey) headers["X-API-Key"] = apiKey;
+      if (includeJson) headers["Content-Type"] = "application/json";
+      return headers;
+    }
+
+    // TIER 2: Initialize / Reconcile from CDE REST API
+    async function fetchInitialFromRest(reason = "boot") {
+      const baseUrl = document.getElementById("apiBaseUrl").value.trim().replace(/\/+$/, "");
+      const url = `${baseUrl}/v1/schools/power-status`;
+      setRestIndicator("warn", reason === "boot" ? "Initializing..." : "Syncing...");
+      try {
+        const resp = await fetch(url, { headers: getRestHeaders(false) });
+        if (!resp.ok) {
+          const errText = await resp.text();
+          throw new Error(`HTTP ${resp.status}: ${errText.slice(0, 140)}`);
+        }
+        const data = await resp.json();
+        const schools = data.schools || [];
+        schools.forEach(snap => {
+          stateBySchool[snap.school_id] = snap;
+          const def = SCHOOLS.find(s => s.id === snap.school_id);
+          if (def) {
+            renderSchoolCard(def, snap, reason === "boot" ? "REST Boot" : "REST Reconcile", false);
+          }
+        });
+        setRestIndicator("ok", `Synced (${nowTimeStr()})`);
+        appendLog("REST", `GET /v1/schools/power-status (${reason}) -> hydrated ${schools.length} schools.`);
+      } catch (err) {
+        setRestIndicator("err", "Failed");
+        appendLog("ERR", `REST ${url} failed: ${err.message}. (Check Kong CORS plugin or API key)`);
+      }
+    }
+
+    // TIER 1: Connect to Mosquitto MQ over WebSockets for Live Push Refresh
+    function connectMq() {
+      disconnectMq(true);
+      const mqUrl = document.getElementById("mqUrl").value.trim();
+      const username = document.getElementById("mqUser").value.trim();
+      const password = document.getElementById("mqPass").value;
+
+      if (typeof mqtt === "undefined") {
+        setMqIndicator("err", "mqtt.js missing");
+        appendLog("ERR", "mqtt.js failed to load from CDN. Check internet access.");
+        return;
+      }
+
+      setMqIndicator("warn", "Connecting...");
+      appendLog("SYS", `Connecting MQTT over WebSockets -> ${mqUrl} as '${username}' (keepalive=45s)...`);
+
+      mqttClient = mqtt.connect(mqUrl, {
+        username,
+        password,
+        keepalive: 45,
+        reconnectPeriod: 3000,
+        connectTimeout: 8000,
+        clean: true,
+        clientId: `cde-dt-sample-${Math.random().toString(16).slice(2, 8)}`,
+      });
+
+      mqttClient.on("connect", () => {
+        setMqIndicator("ok", "Connected (WSS/WS)");
+        appendLog("SYS", "Connected to Mosquitto! Subscribing to schools/+/power/status & schools/+/power/+/events (QoS 1).");
+        mqttClient.subscribe(["schools/+/power/status", "schools/+/power/+/events"], { qos: 1 }, (err, granted) => {
+          if (err) {
+            appendLog("ERR", `MQTT subscribe error: ${err.message}`);
+          } else {
+            const topics = (granted || []).map(g => `${g.topic} (qos ${g.qos})`).join(", ");
+            appendLog("SYS", `Subscribed: ${topics}`);
+          }
+        });
+      });
+
+      mqttClient.on("message", (topic, payloadBuf, packet) => {
+        const text = payloadBuf.toString("utf-8");
+        try {
+          const msg = JSON.parse(text);
+          if (topic.endsWith("/power/status")) {
+            const schoolId = msg.school_id;
+            stateBySchool[schoolId] = msg;
+            const def = SCHOOLS.find(s => s.id === schoolId);
+            const retainNote = packet?.retain ? " [RETAINED]" : "";
+            if (def) {
+              renderSchoolCard(def, msg, packet?.retain ? "MQ Retained" : "MQ Live Push", true);
+            }
+            appendLog(
+              "MQ-SNAP",
+              `${topic}${retainNote} -> ${schoolId} overall=${msg.overall_status}, power_mode=${msg.power_mode}, fire=${msg.fire_alarm_active}, stale=${msg.is_stale}`
+            );
+          } else if (topic.endsWith("/events")) {
+            const d = msg.data || {};
+            appendLog(
+              "MQ-EVT",
+              `${topic} -> ${d.sensor_id} ${d.alert_type} (status=${d.power_status}, raw="${d.vendor_raw_value ?? ''}", severity=${d.severity})`
+            );
+          }
+        } catch (err) {
+          appendLog("ERR", `Failed to parse MQ payload on ${topic}: ${err.message}`);
+        }
+      });
+
+      mqttClient.on("reconnect", () => {
+        setMqIndicator("warn", "Reconnecting...");
+        appendLog("SYS", "MQ reconnecting...");
+      });
+
+      mqttClient.on("error", (err) => {
+        setMqIndicator("err", "Auth/Conn Error");
+        appendLog("ERR", `MQ error: ${err.message}`);
+      });
+
+      mqttClient.on("close", () => {
+        if (!mqttClient) return;
+        setMqIndicator("warn", "Closed");
+      });
+    }
+
+    function disconnectMq(silent = false) {
+      if (mqttClient) {
+        mqttClient.end(true);
+        mqttClient = null;
+        if (!silent) appendLog("SYS", "Disconnected from Mosquitto MQ.");
+      }
+      setMqIndicator("", "Disconnected");
+    }
+
+    function startReconcileLoop() {
+      if (reconcileTimer) clearInterval(reconcileTimer);
+      const intervalSec = Math.max(0, parseInt(document.getElementById("reconcileSec").value || "0", 10));
+      if (!intervalSec) {
+        document.getElementById("reconcileText").textContent = "Sync: OFF";
+        return;
+      }
+      reconcileCountdown = intervalSec;
+      document.getElementById("reconcileText").textContent = `Sync: ${reconcileCountdown}s`;
+      reconcileTimer = setInterval(() => {
+        reconcileCountdown -= 1;
+        if (reconcileCountdown <= 0) {
+          reconcileCountdown = intervalSec;
+          fetchInitialFromRest("reconcile");
+        }
+        document.getElementById("reconcileText").textContent = `Sync: ${reconcileCountdown}s`;
+      }, 1000);
+    }
+
+    async function connectAll() {
+      // Step 1: Hydrate initial state from CDE REST API
+      await fetchInitialFromRest("boot");
+      // Step 2: Open live MQTT WebSocket subscription for instant refreshes
+      connectMq();
+      // Step 3: Start background REST reconciliation timer
+      startReconcileLoop();
+    }
+
+    // Optional built-in simulator to trigger Niagara payloads through CDE API -> MQ -> Twin
+    async function simulateScenario(vendorKey, mode) {
+      const statusObj = {
+        Main_SCECO_Input_L1: "Phase Available",
+        Main_SCECO_Input_L2: "Phase Available",
+        Main_SCECO_Input_L3: "Phase Available",
+        UPS_Output_L1: "Phase Available",
+        UPS_Output_L2: "Phase Available",
+        UPS_Output_L3: "Phase Available",
+        Fire_Alarm_Status: "Normal",
+        Fire_Alarm_Panel_Power_Status: "Power Available",
+      };
+      if (mode === "sceco_fail") {
+        statusObj.Main_SCECO_Input_L1 = "Phase Failure";
+      } else if (mode === "ups_fail") {
+        statusObj.Main_SCECO_Input_L1 = "Phase Failure";
+        statusObj.Main_SCECO_Input_L2 = "Phase Failure";
+        statusObj.Main_SCECO_Input_L3 = "Phase Failure";
+        statusObj.UPS_Output_L1 = "Phase Failure";
+        statusObj.UPS_Output_L2 = "Phase Failure";
+        statusObj.UPS_Output_L3 = "Phase Failure";
+      } else if (mode === "fire") {
+        statusObj.Fire_Alarm_Status = "Alarm";
+      }
+
+      const payload = { [vendorKey]: { "System Status": statusObj } };
+      const baseUrl = document.getElementById("apiBaseUrl").value.trim().replace(/\/+$/, "");
+      const url = `${baseUrl}/v1/niagara/power-status`;
+      try {
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: getRestHeaders(true),
+          body: JSON.stringify(payload),
+        });
+        const body = await resp.json();
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${JSON.stringify(body)}`);
+        const s = body.schools?.[0];
+        appendLog(
+          "SIM",
+          `POST /v1/niagara/power-status (${vendorKey}, ${mode}) -> COV changes=${s?.state_changes_detected}, overall=${s?.overall_status} (watching MQ for live twin refresh...)`
+        );
+      } catch (err) {
+        appendLog("ERR", `Simulate POST failed: ${err.message}`);
+      }
+    }
+
+    // Boot placeholders & auto-connect on page load
+    renderInitialPlaceholders();
+    window.addEventListener("DOMContentLoaded", () => {
+      appendLog("SYS", "Digital Twin loaded. Initializing from CDE REST API and connecting to Mosquitto MQ...");
+      connectAll();
+    });
+  </script>
+</body>
+</html>

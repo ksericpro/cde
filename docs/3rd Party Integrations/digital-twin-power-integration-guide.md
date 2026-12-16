@@ -4,6 +4,7 @@
 **Source Platform:** Common Data Environment (CDE)  
 **Covered Sites:** MoE Boys School (`MOE_BOYS_SCHOOL`) & MoE Girls School (`MOE_GIRLS_SCHOOL`)  
 **Protocols:** MQTT over Secure WebSockets (`WSS`) + HTTPS REST (`JSON`)  
+**Reference Simulator:** [`power_digital_twin_simulator.html`](power_digital_twin_simulator.html) *(open directly in Chrome/Edge — boots from CDE REST API & auto-refreshes live from Mosquitto MQ)*  
 
 ---
 
@@ -299,7 +300,28 @@ Use the pre-computed top-level fields (`overall_status`, `power_mode`, `fire_ala
 
 ---
 
-## 6. Confirmation Checklist (Please Return to CDE Team)
+## 6. End-to-End Verification Steps (Using `power_digital_twin_simulator.html`)
+
+Before wiring your 3D engine, use the bundled reference client [`power_digital_twin_simulator.html`](power_digital_twin_simulator.html) to verify connectivity, credentials, REST boot hydration, and live MQTT push updates:
+
+1. **Open the Reference Simulator:**
+   * Double-click `power_digital_twin_simulator.html` in Chrome or Edge.
+   * Select **Production Cloudflare (HTTPS + WSS :443)** (or **Local Docker** for LAN testing), enter the `X-API-Key` and `dt-power-sub` password provided by the CDE team, and click **1. Init API & Connect MQ**.
+2. **Confirm Dual-Mode Connectivity (Top-Right Badges):**
+   * `REST: Synced (...)` (green) — verifies `GET /v1/schools/power-status` hydrated both Boys & Girls schools on boot.
+   * `MQ: Connected (WSS/WS)` (green) — verifies live MQTT-over-WSS subscription to `schools/+/power/status` and `schools/+/power/+/events` (`keepalive = 45s`).
+3. **Verify Live MQ Refresh on State Transitions:**
+   * Trigger a state change (either using the in-page **Normal / SCECO L1 Fail / UPS Outage / Fire Alarm** buttons during UAT, or while the CDE/Niagara team sends test payloads).
+   * Confirm the affected school card flashes cyan, updates all 8 points and its power-flow schematic (`NORMAL` green → `WARNING` / `ON_UPS_BATTERY` amber → `CRITICAL` red), and logs `[MQ-SNAP]` + `[MQ-EVT]` in the Live Telemetry Stream.
+4. **Verify Reload & Retained State Recovery:**
+   * While a school is in `WARNING` or `CRITICAL`, press **`F5`** to reload the browser tab.
+   * Confirm the exact state restores immediately via **REST Boot** (`GET /v1/schools/power-status`) and **MQ Retained** (`schools/+/power/status [RETAINED]`).
+5. **Verify Periodic REST Reconciliation:**
+   * Observe the `Sync: 30s` countdown in the header — at `0s`, confirm `[REST] GET /v1/schools/power-status (reconcile)` runs cleanly and refreshes `last_heartbeat_at` / `is_stale`.
+
+---
+
+## 7. Confirmation Checklist (Please Return to CDE Team)
 
 | # | Item | Digital Twin Team Response |
 | :--- | :--- | :--- |

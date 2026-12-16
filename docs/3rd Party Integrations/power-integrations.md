@@ -422,6 +422,8 @@ curl.exe -s http://localhost:8095/health
 
 ### 10.3 Step 1 — Subscribe to MQ as the Digital Twin (Terminal 1)
 
+*(Visual option: Open [power_digital_twin_simulator.html](power_digital_twin_simulator.html) directly in Chrome/Edge — it boots via `GET /v1/schools/power-status` and refreshes live from Mosquitto MQ over WS/WSS!)*
+
 Leave this running in Terminal 1 to watch live retained snapshots (`schools/+/power/status`) and COV events (`schools/+/power/+/events`) arrive in real time as you run the `curl` commands in Terminal 2:
 
 ```powershell
@@ -441,6 +443,25 @@ uv run scripts\test_pubsub.py sub --host isems-office-cde-mq.somesolutions.xyz -
 ```bash
 docker exec -it cde-mosquitto mosquitto_sub -h localhost -p 1883 -u dt-power-sub -P 'DtPowerSub!2026' -t 'schools/+/power/#' -v
 ```
+
+### 10.3b Visual Digital Twin Test & Verification (`power_digital_twin_simulator.html`)
+
+Use [power_digital_twin_simulator.html](power_digital_twin_simulator.html) to visually verify the full **REST Boot → Live MQ Push → Page Reload Retained Sync** flow:
+
+1. **Open the Simulator in Chrome / Edge:**
+   * Double-click `docs\3rd Party Integrations\power_digital_twin_simulator.html` (no web server required).
+   * Select your preset at the top: **Local Docker (Kong `:8088` + WS `:9002`)**, **Direct API (`:8095` + WS `:9002`)**, or **Production Cloudflare (`HTTPS` + `WSS :443`)**.
+2. **Verify Dual-Mode Connection (Top-Right Badges Both Green):**
+   * `REST: Synced (...)` — confirms initial boot hydrated both schools from `GET /v1/schools/power-status`.
+   * `MQ: Connected (WSS/WS)` — confirms live Mosquitto WebSocket subscription on `schools/+/power/status` and `schools/+/power/+/events`.
+   * *(If `REST: Failed` shows a CORS error on Kong `:8088`, run `.\apigw\scripts\setup_building_power.ps1` once to attach the Kong CORS plugin, then click **1. Init API & Connect MQ**.)*
+3. **Trigger Live State Transitions (Watch MQ Auto-Refresh the Twin):**
+   * **In-page quick test:** Click **Normal** → **SCECO L1 Fail** → **Fire Alarm** → **UPS Outage** → **Normal** at the bottom of either school card.
+   * **External vendor simulation:** Run any `POST /v1/niagara/power-status` PowerShell `curl.exe` command in **Section 10.4** below while watching the browser tab.
+   * **Expected Visual Result:** Each state change flashes the school card cyan, appends `[MQ-SNAP]` + `[MQ-EVT]` to the live telemetry log, updates all 8 point statuses + raw vendor strings, and transitions the animated SVG power-flow diagram (`MAINS` green → `ON_UPS_BATTERY` amber → `CRITICAL` red).
+4. **Verify Boot & Retained State Recovery:**
+   * Leave a school in **SCECO L1 Fail** or **Fire Alarm**, then press **`F5`** to reload the browser tab.
+   * **Expected:** The school immediately restores the active fault state via `REST Boot` (`GET /v1/schools/power-status`) and `MQ Retained` (`schools/+/power/status [RETAINED]`), then restore to **Normal** via Step 2 or the **Normal** button.
 
 ### 10.4 Step 2 — Verify CDE Ingestion, COV Deduplication & DT REST Endpoints (PowerShell `curl.exe` — Terminal 2)
 

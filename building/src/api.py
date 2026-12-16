@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request, status
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
 
 from src.config import Settings, get_settings
@@ -118,6 +119,13 @@ def create_app(
             "Brick Schema semantic enrichment, PostgreSQL Knowledge Graph traversal, and Gold Datamart API."
         ),
         lifespan=lifespan,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
     )
     app.state.settings = cfg
     app.state.store = store
