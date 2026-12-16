@@ -192,3 +192,113 @@ If your connector also provisions user permissions to doors:
 - **Rate Limiting:** Avoid rapid sequential control commands (`/door/doControl`) to the same controller, as hardware interaction introduces latency.
 
 - **Time Format:** Always format timestamps in ISO 8601 with timezone offset (e.g., `2026-12-16T09:30:00+08:00`).
+
+---
+
+## 7. CDE Architecture & Integration Summary
+
+Unlike Niagara Power Monitoring's 10-second polling/snapshot push, **HikCentral Professional (HCP)** is **event-driven and bidirectional**:
+
+* **Inbound (HCP → CDE Webhook Push):** HCP pushes real-time access swipes and door alarms (`OnEventNotify`) to a CDE webhook endpoint. CDE must return HTTP `200 OK` immediately and process asynchronously; otherwise HCP retries (caching up to 500 events for 24h).
+* **Outbound (CDE → HCP Signed REST):** CDE calls HCP's `/artemis/api/...` endpoints using **AK/SK HMAC-SHA256 signing** to register/remove webhook subscriptions, discover doors (`acsDoorList`), fetch event photos (`picUri`), backfill missed history (`/door/events`), and (if in scope) trigger remote door control (`/door/doControl`) or manage privileges.
+
+```text
+┌────────────────────────────────────────────────────────────────────────────┐
+│  HikCentral Professional (HCP) Server                                      │
+│  • Pushes OnEventNotify (card/face swipes + door alarms) -> CDE Webhook    │
+│  • Serves /artemis/api/* (AK/SK signed: subscribe, doors, history, photos) │
+└──────────────────┬───────────────────────────────────────▲─────────────────┘
+                   │ HTTPS POST (200 OK immediate)         │ Signed HTTPS POST
+                   ▼                                       │ (AK/SK HMAC-SHA256)
+┌──────────────────────────────────────────────────────────┴─────────────────┐
+│  Kong API Gateway (:8088 / https://isems-office-cde.somesolutions.xyz)     │
+│  • POST /v1/hikvision/events       (Inbound HCP webhook + token check)     │
+│  • GET  /v1/hikvision/doors/status (Digital Twin & Dashboard REST)         │
+│  • GET  /v1/hikvision/events       (Paginated access & alarm history)      │
+│  • POST /v1/hikvision/doors/{id}/control  (Optional remote door control)   │
+└────────────────────────────────────┬───────────────────────────────────────┘
+                                     ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│  cde-building-api (:8095) — Hikvision Access Adapter                       │
+│  1. Immediate 200 OK + async queue processing                              │
+│  2. Deduplicate retries using events[].eventId                             │
+│  3. Classify eventType (Access Granted/Denied, Forced Door, Tailgating...) │
+│  4. Brick Ontology lookup (brick:Access_Control_Equipment / Access_Reader) │
+│  5. Persist Medallion Data Mart:                                           │
+│     • Bronze: raw.hikvision_events + MinIO s3://lake-raw/building/hikvision│
+│     • Silver: silver.fact_hikvision_events + silver.door_latest_status     │
+│     • Gold:   smart_building.gold_hikvision_access_rollups                 │
+│  6. Live Routing (skip live alarms when isHistory=1):                      │
+│     • Redis Streams -> iMOPS (Forced Door, Tailgating, Denied bursts)      │
+│     • Mosquitto MQ -> Digital Twin (schools/{school_id}/access/#)          │
+└──────────────────┬───────────────────────────────────────┬─────────────────┘
+                   │ Tier 1: Live Push (MQTT WSS)          │ Tier 2: REST Sync
+                   ▼                                       ▼
+┌──────────────────────────────────────┐  ┌──────────────────────────────────┐
+│  cde-mosquitto (:9002 WSS / :443)    │  │  Digital Twin / Dashboard REST   │
+│  • schools/{id}/access/status (ret.) │  │  • GET /v1/hikvision/doors/status│
+│  • schools/{id}/access/{door}/events │  │  • GET /v1/hikvision/events      │
+└──────────────────────────────────────┘  └──────────────────────────────────┘
+```
+
+---
+
+## 8. Data Mart, Brick Ontology & Digital Twin Design
+
+### 8.1 Data Mart Medallion Tables (`cde_datamart` PostgreSQL + MinIO)
+
+| Layer | Storage / Table | Purpose |
+| :--- | :--- | :--- |
+| **Ontology & KG** | `ontology.brick_entity_mapping`, `kg.nodes`, `kg.edges` (`hikvision_moe_access.ttl`) | Maps `doorIndexCode` / `srcIndex` & `readerIndexCode` to `brick:Access_Control_Equipment` & `brick:Access_Reader`, with `brick:feeds` edges from school power panels (`Main_UPS` → Access Controller) for cross-vertical outage correlation. |
+| **Bronze (Raw)** | `raw.hikvision_events` + MinIO `s3://lake-raw/building/hikvision/dt=YYYY-MM-DD/*.json.gz` | Immutable raw `OnEventNotify` payloads with `UNIQUE (event_id)` deduplication and quarantine flag for unmapped doors. |
+| **Silver (Curated)** | `silver.fact_hikvision_events` + `silver.door_latest_status` | Normalized access swipes & door alarms (with Brick URIs, `event_category`, `severity`, `is_history`) plus O(1) current state per door (`open`/`closed`/`forced`/`offline`). |
+| **Gold (Published)** | `smart_building.gold_hikvision_access_rollups` | Hourly/daily KPIs per school & door: `granted_count`, `denied_count`, `forced_open_count`, `tailgating_count`, `unique_persons`, and latest door status for Grafana BI. |
+
+### 8.2 Dual-Mode Digital Twin Delivery (Same Pattern as Niagara Power)
+
+* **Tier 1 — Real-Time Push via Mosquitto WSS (`wss://isems-office-cde-mq.somesolutions.xyz:443`):**
+  * `schools/{school_id}/access/status` (`QoS 1`, **`retain=True`**) — aggregated latest state of all doors per school (`OPEN`, `CLOSED`, `FORCED_OPEN`, `TAILGATING`, `ACCESS_DENIED`).
+  * `schools/{school_id}/access/{door_id}/events` (`QoS 1`, `retain=False`) — live event feed for real-time 3D door highlights & alarm toasts (only published when `isHistory == 0`).
+  * Provision a scoped read-only Mosquitto ACL (`schools/+/access/#`) for the Digital Twin subscriber (`keepalive = 45s` for Cloudflare Tunnel).
+* **Tier 2 — CDE REST API via Kong (`https://isems-office-cde.somesolutions.xyz`):**
+  * `GET /v1/hikvision/doors/status?school_id=...` — initial 3D scene hydration & 30–60s reconciliation.
+  * `GET /v1/hikvision/events?school_id=...&door_id=...&from=...&to=...&limit=50` — paginated historical access/alarm timeline.
+  * `GET /v1/hikvision/events/{event_id}/picture` — on-demand authenticated proxy to fetch the Base64 snapshot from HCP via `picUri` (avoid pushing photos over MQTT).
+  * `GET /v1/datamart/hikvision/{school_id}/summary?granularity=HOURLY|DAILY` — Gold KPI rollups.
+  * *(Optional, if active control is approved)* `POST /v1/hikvision/doors/{door_id}/control` — authenticated remote open/close proxy with per-door rate limiting and CR2 SIEM audit logging.
+
+---
+
+## 9. Security, Privacy & Production Safeguards
+
+* **PII Minimization on Broadcast MQ:** Do **not** publish raw `cardNo` or Base64 face capture images onto MQTT topics. Publish door status, `eventId`, `eventType`, `severity`, and masked/non-sensitive metadata on MQ; serve snapshots and full person details only via authenticated REST (`X-API-Key` + CR2 SIEM audit log).
+* **Historical Replay Guard (`isHistory: 1`):** When HCP replays cached events after a network drop (`"isHistory": 1`), persist them into Bronze/Silver/Gold for complete audit history, but **suppress** live iMOPS alert tickets and live DT alarm popups.
+* **Webhook Verification:** Configure an optional shared `token` when calling `eventSubscriptionByEventTypes` so `cde-building-api` verifies every incoming webhook header alongside Kong `key-auth` / IP allowlisting.
+* **Cloudflare Edge Rules:** Add a **WAF Skip rule** for `POST /v1/hikvision/events` (scoped to HCP egress IP) and **Cache Bypass** for `/v1/hikvision/*`.
+
+---
+
+## 10. CDE Implementation Plan (Files to Add / Update)
+
+| Step | Component / File | Action |
+| :--- | :--- | :--- |
+| **1. Brick Ontology** | `building/ontology/hikvision_moe_access.ttl` | Model Boys & Girls School doors/readers (`brick:Access_Control_Equipment`, `brick:Access_Reader`, `brick:Alarm`, `brick:Status`) + `brick:feeds` links from `Main_UPS`. |
+| **2. DB Schema & Models** | `building/db/schema.sql`, `building/src/models.py` | Add `raw.hikvision_events`, `silver.fact_hikvision_events`, `silver.door_latest_status`, `smart_building.gold_hikvision_access_rollups`, and Pydantic models. |
+| **3. HCP Client + Webhook Adapter** | `building/src/hikvision_client.py`, `building/src/hikvision_adapter.py` | Implement AK/SK HMAC-SHA256 signing, startup subscribe / shutdown unsubscribe, door discovery, event code classification, `eventId` dedup, `isHistory` guard, and MQ publishing. |
+| **4. FastAPI, Kong & MQ** | `building/src/api.py`, `apigw/scripts/setup_building_power.*`, `MQ/scripts/setup_building_power_acl.*` | Expose `/v1/hikvision/*` routes through Kong (with CORS + key-auth) and add `schools/+/access/#` Mosquitto ACLs. |
+| **5. Automated Tests** | `building/tests/test_hikvision.py` | Verify AK/SK HMAC-SHA256 signing vector, `OnEventNotify` webhook parsing, `eventId` dedup, `isHistory=1` alert suppression, Brick SHACL, MQ payloads, and DT REST endpoints. |
+
+---
+
+## 11. Pre-Implementation Confirmation Checklist (HikCentral Admin / MoE)
+
+Confirm these items before starting live integration:
+
+| # | Question | Owner | Impact |
+| :--- | :--- | :--- | :--- |
+| 1 | **License & OpenAPI Gateway:** Confirm `Third-Party Integration` license is active and OpenAPI Gateway is enabled in HCP Web Client. | HikCentral Admin | Hard prerequisite for all OpenAPI calls and event push. |
+| 2 | **HCP Credentials & Endpoint:** Provide HCP server `https://<host>:<port>`, `AppKey`, `AppSecret`, linked `userId`, and confirm authorized modules (Alarm & Event, Access Control, Logical/Physical Resources). | HikCentral Admin | Required for AK/SK signing and event subscription. |
+| 3 | **Two-Way Network Reachability:** Confirm HCP can reach `https://isems-office-cde.somesolutions.xyz/v1/hikvision/events` (or LAN Kong `:8088`), AND CDE can reach HCP's `/artemis/api/*` endpoint. | Network / Infra | Required for webhook delivery, subscription registration, door discovery, and photo downloads. |
+| 4 | **Functional Scope (Monitor-Only vs. Active Control):** Does MoE need **monitoring only** (live door swipes/alarms, logs, photos for Data Mart & Digital Twin) or also **remote door unlock** (`/door/doControl`) and **user privilege provisioning**? | MoE Ops / Security | Determines whether write/control endpoints and RBAC safeguards are enabled. |
+| 5 | **Event Codes & Door Inventory:** Confirm the exact Section A.3 `eventTypes` list to subscribe to and which doors belong to Boys School vs. Girls School (`doorIndexCode` mapping). | HikCentral Admin / DT Team | Populates subscription list and `hikvision_moe_access.ttl` Brick mapping. |
+| 6 | **PII & Photo Policy:** Confirm whether `personCode`, `cardNo`, and face capture snapshots (`picUri`) are allowed to be displayed in the Digital Twin / dashboard or must be masked/restricted. | MoE Security / Compliance | Governs payload redaction and photo proxy access control. |
