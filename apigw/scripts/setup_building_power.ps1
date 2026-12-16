@@ -106,6 +106,20 @@ $rateLimitBody = @{
 } | ConvertTo-Json -Depth 4
 try { Invoke-RestMethod -Method Post -Uri "$KongAdminUrl/services/$ServiceName/plugins" -ContentType "application/json" -Body $rateLimitBody | Out-Null } catch {}
 
+$corsBody = @{
+    name   = "cors"
+    config = @{
+        origins            = @("*")
+        methods            = @("GET", "POST", "OPTIONS")
+        headers            = @("Accept", "Authorization", "Content-Type", "X-API-Key", "x-api-key", "apikey", "X-Simulated")
+        exposed_headers    = @("X-RateLimit-Remaining-Minute")
+        credentials        = $false
+        max_age            = 3600
+        preflight_continue = $false
+    }
+} | ConvertTo-Json -Depth 4
+try { Invoke-RestMethod -Method Post -Uri "$KongAdminUrl/services/$ServiceName/plugins" -ContentType "application/json" -Body $corsBody | Out-Null } catch {}
+
 # 4. Consumer & Key
 Write-Host "`n[4/4] Provisioning Consumer ($ConsumerName) and X-API-Key..."
 try {

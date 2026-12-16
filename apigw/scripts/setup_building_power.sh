@@ -85,6 +85,10 @@ curl -s -X POST "$ADMIN_URL/services/$SERVICE_NAME/plugins" \
     -H "Content-Type: application/json" \
     -d '{"name":"rate-limiting","config":{"minute":600,"policy":"local"}}' >/dev/null || true
 
+curl -s -X POST "$ADMIN_URL/services/$SERVICE_NAME/plugins" \
+    -H "Content-Type: application/json" \
+    -d '{"name":"cors","config":{"origins":["*"],"methods":["GET","POST","OPTIONS"],"headers":["Accept","Authorization","Content-Type","X-API-Key","x-api-key","apikey","X-Simulated"],"exposed_headers":["X-RateLimit-Remaining-Minute"],"credentials":false,"max_age":3600,"preflight_continue":false}}' >/dev/null || true
+
 # 4. Provision Consumer & API Key
 echo -e "\n[4/4] Provisioning Consumer ($CONSUMER_NAME) and X-API-Key..."
 curl -s -X POST "$ADMIN_URL/consumers" \

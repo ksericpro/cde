@@ -622,3 +622,61 @@ uv run --project building python building/scripts/validate_brick.py building/ont
 # Run Niagara + full Building Vertical automated test suite
 uv run --project building pytest -v
 ```
+
+---
+
+## 11. Production Deployment & Cloudflare Tunnel Checklist
+
+Follow these safeguards when deploying to the production CDE host fronted by **Cloudflare Tunnel**:
+
+### 11.1 Cloudflare Tunnel & Edge Rules
+
+* **Tunnel Hostname Routing:**
+  * `https://isems-office-cde.somesolutions.xyz` → `http://localhost:8088` (Kong Proxy only — **never** expose `:8095`, `:8001`, `:5433`, `:9000`, `:9001`, or `:6380` in Cloudflare Tunnel).
+  * `wss://isems-office-cde-mq.somesolutions.xyz:443` → `http://localhost:9002` (Mosquitto WebSocket listener, not `:1883` TCP). Ensure **Network → WebSockets** is **ON** in Cloudflare.
+* **Cloudflare WAF / Bot Fight Mode (Prevent Blocking Niagara 10s POSTs):**
+  * Niagara sends automated non-browser `POST /v1/niagara/power-status` requests every 10s with `"System Status"` (space in key). Add a **Cloudflare WAF Skip rule** for `URI Path starts with /v1/niagara/` (ideally scoped to Niagara's egress IP(s) once confirmed).
+* **Bypass Edge Cache on `/v1/*`:**
+  * Add a **Cloudflare Cache Rule → Bypass Cache** for `/v1/*` so `GET /v1/schools/power-status` never returns stale cached responses to the Digital Twin.
+* **WebSocket Idle Timeout (~100s):**
+  * Ensure Digital Twin MQTT clients set **`keepalive = 45s`** (under 60s) with auto-reconnect enabled so Cloudflare never drops idle WSS connections.
+* **Browser CORS:**
+  * Kong's `cors` plugin is attached automatically by `setup_building_power.sh` / `.ps1` (allowing `X-API-Key`, `Content-Type`, `X-Simulated`, `GET`, `POST`, `OPTIONS`). In strict production, replace `origins: ["*"]` with the exact Digital Twin origin domain in Kong Manager (`:8002`).
+
+### 11.2 Production Security & Credentials
+
+* **Do NOT run `deploy_mq.ps1 -ResetSecurity` on production!** Production Mosquitto already has active clients (`cedalo`, `cde-publisher`, `client_alarms`). Use `./MQ/scripts/setup_building_power_acl.sh` to append `schools/+/power/#` ACLs and `dt-power-sub` with zero downtime to existing users.
+* **Rotate all dev defaults:**
+  * Provision strong random passwords for `school-power-pub`, `cde-building-sub`, and `dt-power-sub` (and set matching `MQTT_PUB_PASSWORD` / `MQTT_PASSWORD` in `building/.env`).
+  * Replace the default `cde-building-power-key-2026` API key; ideally create separate Kong Consumers (`niagara-power-client` and `dt-power-client`) so keys and rate limits can be managed independently.
+* **Verify production environment flags in `building/.env` / `docker-compose.yml`:**
+  * `STORAGE_BACKEND=postgres`, `SYNC_ON_STARTUP=true`, `AUTO_REFRESH_GOLD=true`, `MINIO_ENABLED=true`, `REDIS_ENABLED=true`
+  * `MQTT_ENABLED=true`, `MQTT_PUBLISH_ENABLED=true`
+  * `NIAGARA_WATCHDOG_ENABLED=true`, `NIAGARA_STALE_THRESHOLD_SECONDS=60`
+
+### 11.3 Safe Production Deploy Order (Linux Host)
+
+```bash
+cd /opt/cde
+
+# 1. Add schools/+/power/# ACLs & dt-power-sub (preserves existing prod MQ users)
+./MQ/scripts/setup_building_power_acl.sh \
+  school-power-pub '<STRONG_PUB_PASS>' \
+  cde-building-sub '<STRONG_SUB_PASS>' \
+  'schools/+/power/#' \
+  dt-power-sub '<STRONG_DT_PASS>'
+
+# 2. Export matching MQ passwords (or set in building/.env), apply schema.sql & rebuild cde-building-api
+export MQTT_PUB_PASSWORD='<STRONG_PUB_PASS>'
+export MQTT_PASSWORD='<STRONG_SUB_PASS>'
+./building/scripts/deploy_building.sh --enable-mqtt
+
+# 3. Register /v1/niagara & /v1/schools routes + CORS + key-auth in Kong
+./apigw/scripts/setup_building_power.sh '<STRONG_PROD_API_KEY>'
+```
+
+### 11.4 Post-Deploy Smoke Test Through Cloudflare (Public URLs)
+
+1. **WSS MQ Stability:** Connect with `test_pubsub.py sub --host isems-office-cde-mq.somesolutions.xyz --tls -u dt-power-sub -p '<STRONG_DT_PASS>' -t "schools/+/power/#"` and keep open **> 2 minutes** to confirm `keepalive=45s` prevents Cloudflare idle disconnect.
+2. **Inbound POST via Cloudflare:** Send a simulated snapshot (`-H "X-Simulated: true"`) to `POST https://isems-office-cde.somesolutions.xyz/v1/niagara/power-status` — verify HTTP `200` (not Cloudflare `403` / JS challenge) and instant delivery to the WSS subscriber.
+3. **Cache-Bypass GET Check:** Query `GET https://isems-office-cde.somesolutions.xyz/v1/schools/MOE_BOYS_SCHOOL/power-status` immediately before and after a simulated fault transition to verify live updates are never cached at Cloudflare Edge.
