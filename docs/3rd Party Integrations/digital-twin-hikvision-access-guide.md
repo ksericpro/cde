@@ -4,7 +4,8 @@
 **Source Platform:** Common Data Environment (CDE)  
 **Covered Sites:** MoE Boys School (`MOE_BOYS_SCHOOL`) & MoE Girls School (`MOE_GIRLS_SCHOOL`)  
 **Protocols:** MQTT over Secure WebSockets (`WSS`) + HTTPS REST (`JSON`)  
-**Reference Simulator:** [`power_digital_twin_simulator.html`](power_digital_twin_simulator.html) *(unified Power + HikCentral Door Access live viewer)*  
+**Reference Simulator:** [`power_digital_twin_simulator.html`](power_digital_twin_simulator.html) *(unified Power + HikCentral Door Access live viewer — auto-connects to Production Cloudflare on open)*  
+**Companion Power Monitoring Guide:** [`digital-twin-power-integration-guide.md`](digital-twin-power-integration-guide.md)  
 
 ---
 
@@ -124,7 +125,7 @@ Use the exact same **Two-Tier Dual-Mode Pattern** as Power Monitoring (sharing t
 
 ## 5. End-to-End Verification with `power_digital_twin_simulator.html`
 
-1. Open [`power_digital_twin_simulator.html`](power_digital_twin_simulator.html) in Chrome/Edge.
-2. Select **Production Cloudflare (HTTPS + WSS :443)** (or **Local Docker**) and click **`1. Init API & Connect MQ`**.
+1. Open [`power_digital_twin_simulator.html`](power_digital_twin_simulator.html) in Chrome/Edge — it defaults directly to **Production Cloudflare (`HTTPS` + `WSS :443`)** and auto-connects on open (switching presets auto-connects in 1 click and persists across `F5`).
+2. Confirm both **`REST: Synced`** and **`MQ: Connected (WSS/WS)`** turn green in the top-right header.
 3. Under **HikCentral Access Control Doors** on either school card, click **Face Granted**, **Door Closed**, **Access Denied**, and **Force Open** (or push webhooks via `POST /v1/hikvision/events`).
 4. Verify the door card updates immediately via **`Source: MQ Live Push (Access)`** and logs `[MQ-ACS]` entries in the Live Telemetry Stream, and press **`F5`** to confirm state restores via **REST Boot** + **MQ Retained**.

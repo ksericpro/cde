@@ -4,7 +4,8 @@
 **Source Platform:** Common Data Environment (CDE)  
 **Covered Sites:** MoE Boys School (`MOE_BOYS_SCHOOL`) & MoE Girls School (`MOE_GIRLS_SCHOOL`)  
 **Protocols:** MQTT over Secure WebSockets (`WSS`) + HTTPS REST (`JSON`)  
-**Reference Simulator:** [`power_digital_twin_simulator.html`](power_digital_twin_simulator.html) *(open directly in Chrome/Edge — boots from CDE REST API & auto-refreshes live from Mosquitto MQ)*  
+**Reference Simulator:** [`power_digital_twin_simulator.html`](power_digital_twin_simulator.html) *(unified Power + HikCentral Door Access viewer — auto-connects to Production Cloudflare on open)*  
+**Companion Access Control Guide:** [`digital-twin-hikvision-access-guide.md`](digital-twin-hikvision-access-guide.md)  
 
 ---
 
@@ -16,6 +17,8 @@ To keep the 3D Digital Twin **instantaneously responsive** while staying **100% 
 | :--- | :--- | :--- | :--- |
 | **Tier 1 — Real-Time Push** | **MQTT over WSS** (QoS 1) | `schools/+/power/status` *(retained)*<br>`schools/+/power/+/events` | Instant (< 100 ms) live updates whenever any electrical phase, UPS output, fire alarm, or online/offline state changes. |
 | **Tier 2 — REST Snapshot & History** | **HTTPS REST** | `GET /v1/schools/power-status`<br>`GET /v1/schools/{school_id}/power-status` | Initial 3D scene hydration on boot, periodic **30–60s background reconciliation**, historical event timelines, KPIs, and fault impact graph. |
+
+![Niagara Power Status — CDE Brick & Digital Twin Pipeline](Niagara%20power%20status%20digital%20twin%20pipeline.png)
 
 ### Recommended Client Lifecycle
 
@@ -304,20 +307,21 @@ Use the pre-computed top-level fields (`overall_status`, `power_mode`, `fire_ala
 
 Before wiring your 3D engine, use the bundled reference client [`power_digital_twin_simulator.html`](power_digital_twin_simulator.html) to verify connectivity, credentials, REST boot hydration, and live MQTT push updates:
 
-1. **Open the Reference Simulator & Connect to Production Cloudflare:**
+1. **Open the Reference Simulator (Auto-Connects to Production Cloudflare):**
    * Double-click `power_digital_twin_simulator.html` in Chrome or Edge (no web server required).
-   * Click the **`Production Cloudflare (HTTPS + WSS :443)`** preset button at the top — this automatically fills:
+   * It defaults directly to **`Production Cloudflare (HTTPS + WSS :443)`** and auto-connects on open using:
      * **CDE REST API Base URL:** `https://isems-office-cde.somesolutions.xyz`
      * **X-API-Key:** `cde-building-power-key-2026`
      * **MQ WebSocket Broker URL:** `wss://isems-office-cde-mq.somesolutions.xyz:443`
      * **MQ Username / Password:** `dt-power-sub` / `DtPowerSub!2026`
-   * Click the blue **`1. Init API & Connect MQ`** button to hydrate from REST and open the Cloudflare WSS MQTT subscription.
+   * Clicking any preset button (**Local Docker**, **Direct API**, or **Production Cloudflare**) auto-connects in 1 click and remembers your selection across `F5` reloads.
 2. **Confirm Dual-Mode Connectivity (Top-Right Badges):**
-   * `REST: Synced (...)` (green) — verifies `GET /v1/schools/power-status` hydrated both Boys & Girls schools on boot.
-   * `MQ: Connected (WSS/WS)` (green) — verifies live MQTT-over-WSS subscription to `schools/+/power/status` and `schools/+/power/+/events` (`keepalive = 45s`).
+   * `REST: Synced (...)` (green) — verifies `GET /v1/schools/power-status` (and `/v1/hikvision/doors/status`) hydrated both Boys & Girls schools on boot.
+   * `MQ: Connected (WSS/WS)` (green) — verifies live MQTT-over-WSS subscription to `schools/+/power/#` and `schools/+/access/#` (`keepalive = 45s`).
 3. **Verify Live MQ Refresh on State Transitions:**
    * Trigger a state change (either using the in-page **Normal / SCECO L1 Fail / UPS Outage / Fire Alarm** buttons during UAT, or while the CDE/Niagara team sends test payloads to `POST https://isems-office-cde.somesolutions.xyz/v1/niagara/power-status`).
    * Confirm the affected school card flashes cyan, displays **`Source: MQ Live Push`**, updates all 8 points and its power-flow schematic (`NORMAL` green → `WARNING` / `ON_UPS_BATTERY` amber → `CRITICAL` red), and logs `[MQ-SNAP]` + `[MQ-EVT]` in the Live Telemetry Stream.
+   * *(Note: In live production mode, if no Niagara 10s heartbeat arrives for `> 60s`, the CDE staleness watchdog automatically transitions the school to `OFFLINE` / `is_stale: true` so stale green status is never shown.)*
 4. **Verify Reload & Retained State Recovery:**
    * While a school is in `WARNING` or `CRITICAL`, press **`F5`** to reload the browser tab.
    * Confirm the exact state restores immediately via **REST Boot** (`GET /v1/schools/power-status`) and **MQ Retained** (`schools/+/power/status [RETAINED]`).

@@ -451,7 +451,7 @@
       document.getElementById("mqStatusText").textContent = `MQ: ${text}`;
     }
 
-    function applyPreset(name) {
+    function applyPreset(name, autoConnect = true) {
       ["presetLocal", "presetDirect", "presetProd"].forEach(id => {
         document.getElementById(id).classList.remove("btn-active");
       });
@@ -477,9 +477,11 @@
         document.getElementById("mqUser").value = "dt-power-sub";
         document.getElementById("mqPass").value = "DtPowerSub!2026";
       }
-      disconnectMq(true);
-      setMqIndicator("warn", "Preset changed — click Connect");
-      appendLog("SYS", `Switched connection preset to '${name}'. Click "1. Init API & Connect MQ" to connect to the new broker.`);
+      try { localStorage.setItem("cde_dt_preset", name); } catch (_) {}
+      appendLog("SYS", `Switched connection preset to '${name}'.`);
+      if (autoConnect) {
+        connectAll();
+      }
     }
 
     function badgeClassForOverall(status) {
@@ -961,11 +963,13 @@
       }
     }
 
-    // Boot placeholders & auto-connect on page load
+    // Boot placeholders, restore last preset (defaults to Production Cloudflare), and auto-connect
     renderInitialPlaceholders();
     window.addEventListener("DOMContentLoaded", () => {
-      appendLog("SYS", "Digital Twin loaded. Initializing from CDE REST API and connecting to Mosquitto MQ...");
-      connectAll();
+      let savedPreset = "prod";
+      try { savedPreset = localStorage.getItem("cde_dt_preset") || "prod"; } catch (_) {}
+      appendLog("SYS", `Digital Twin loaded (preset: ${savedPreset}). Initializing from CDE REST API and connecting to Mosquitto MQ...`);
+      applyPreset(savedPreset, true);
     });
   </script>
 </body>

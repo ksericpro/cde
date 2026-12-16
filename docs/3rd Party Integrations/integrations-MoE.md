@@ -7,6 +7,7 @@ We are suppose to integrate the followng syetems to CDE:
 > * Niagara Vendor Specification: [`niagara-power-vendor-guide.md`](niagara-power-vendor-guide.md)
 > * Digital Twin Integration Guide: [`digital-twin-power-integration-guide.md`](digital-twin-power-integration-guide.md)
 > * Sample Digital Twin Simulator (REST Boot + Live MQ): [`power_digital_twin_simulator.html`](power_digital_twin_simulator.html)
+> * Live Test, Trigger & Reset Scripts: [`testing-and-reset-scripts.md`](testing-and-reset-scripts.md)
 
 Thera are two aschool, namely a BOY and GIRL school. We will need to register an endpoint. This will proabably write to the datamart.
 

@@ -79,3 +79,5 @@ curl.exe -s https://isems-office-cde.somesolutions.xyz/v1/schools/power-status -
 cd C:\Projects\cde\MQ
 uv run scripts\test_pubsub.py sub --host isems-office-cde-mq.somesolutions.xyz --transport websockets --tls -u dt-power-sub -p "DtPowerSub!2026" -t "schools/+/power/#"
 ```
+
+*For the full library of Power & Access reset commands, live trigger payloads, `demo_power_and_access.ps1`, and staleness watchdog toggles, see **[testing-and-reset-scripts.md](testing-and-reset-scripts.md)**.*
