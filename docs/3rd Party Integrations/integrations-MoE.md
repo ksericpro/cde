@@ -57,6 +57,13 @@ Create Endpoint to the receive the Vendor data (proabaly every 10s)
 
 # 2. Access control (HikCentral Pro) ✅
 
+> **Implemented & Verified (`pytest` + Brick SHACL + live Docker MQ & `curl.exe`):**
+> * Internal Architecture, OpenAPI V3.1.1 Reference, Deploy & Test Scripts: [`hikvision-implementation.md`](hikvision-implementation.md)
+> * HikCentral Vendor Alarm Push Guide: [`hikvision-vendor-guide.md`](hikvision-vendor-guide.md)
+> * Digital Twin Access Control Integration Guide: [`digital-twin-hikvision-access-guide.md`](digital-twin-hikvision-access-guide.md)
+> * Unified Power & Access Digital Twin Simulator: [`power_digital_twin_simulator.html`](power_digital_twin_simulator.html)
+> * Endpoints & MQ Credentials Quick Reference: [`urls.md`](urls.md)
+
 We are suppose to integrate HikVision Access Module.
 
 ## Response payload

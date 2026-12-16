@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CDE Power Monitoring — Sample Digital Twin (REST Boot + Live MQ)</title>
+  <title>CDE MoE Schools — Power &amp; Access Digital Twin (REST Boot + Live MQ)</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
@@ -215,9 +215,51 @@
       font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700;
       padding: 3px 8px; border-radius: 6px; white-space: nowrap;
     }
-    .st-ON, .st-NORMAL { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.35); }
-    .st-OFF, .st-ALARM { background: rgba(239, 68, 68, 0.2); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.45); }
+    .st-ON, .st-NORMAL, .st-CLOSED { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.35); }
+    .st-OPEN { background: rgba(0, 229, 255, 0.16); color: #22d3ee; border: 1px solid rgba(0, 229, 255, 0.38); }
+    .st-ACCESS_DENIED, .st-TAILGATING { background: rgba(245, 158, 11, 0.2); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.45); }
+    .st-OFF, .st-ALARM, .st-FORCED_OPEN { background: rgba(239, 68, 68, 0.2); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.45); }
     .st-UNKNOWN { background: rgba(100, 116, 139, 0.22); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.35); }
+
+    /* Hikvision Door Access Panel inside School Card */
+    .access-section {
+      border-top: 1px solid var(--border-subtle);
+      padding-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .access-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .access-head h3 {
+      font-size: 0.85rem;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .doors-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 8px;
+    }
+    .door-card {
+      background: rgba(14, 21, 36, 0.82);
+      border: 1px solid var(--border-subtle);
+      border-radius: 9px;
+      padding: 9px 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .door-card.door-crit { border-color: rgba(239, 68, 68, 0.65); background: rgba(127, 29, 29, 0.22); }
+    .door-card.door-warn { border-color: rgba(245, 158, 11, 0.5); }
 
     /* Quick Simulation Strip inside School Card */
     .sim-strip {
@@ -255,6 +297,7 @@
     .tag-REST { color: #60a5fa; }
     .tag-MQ-SNAP { color: #00e5ff; }
     .tag-MQ-EVT { color: #fbbf24; }
+    .tag-MQ-ACS { color: #38bdf8; }
     .tag-SIM { color: #c084fc; }
     .tag-ERR { color: #f87171; }
     .tag-SYS { color: #34d399; }
@@ -267,10 +310,10 @@
       <div class="brand-logo">DT</div>
       <div>
         <h1>
-          MoE Schools Power Digital Twin
+          MoE Schools Power &amp; Access Digital Twin
           <span class="pill pill-cyan">REST Boot + Live MQTT</span>
         </h1>
-        <p>Initializes via CDE REST API (<code>GET /v1/schools/power-status</code>) &amp; auto-refreshes via Mosquitto MQ (<code>schools/+/power/#</code>)</p>
+        <p>Initializes via CDE REST (<code>/v1/schools/power-status</code> &amp; <code>/v1/hikvision/doors/status</code>) &amp; refreshes live via MQ (<code>schools/+/power/#</code> &amp; <code>schools/+/access/#</code>)</p>
       </div>
     </div>
     <div class="header-status">
@@ -353,8 +396,8 @@
 
   <script>
     const SCHOOLS = [
-      { id: "MOE_BOYS_SCHOOL", name: "Boys School", vendorKey: "Boys_School" },
-      { id: "MOE_GIRLS_SCHOOL", name: "Girls School", vendorKey: "Girls_School" },
+      { id: "MOE_BOYS_SCHOOL", name: "Boys School", vendorKey: "Boys_School", defaultDoorIndex: "7", defaultDoorName: "Door 01" },
+      { id: "MOE_GIRLS_SCHOOL", name: "Girls School", vendorKey: "Girls_School", defaultDoorIndex: "101", defaultDoorName: "Girls Door 01" },
     ];
 
     const POINT_ORDER = [
@@ -369,6 +412,8 @@
     ];
 
     const stateBySchool = {};
+    const accessBySchool = {};
+    const lastSourceBySchool = {};
     let mqttClient = null;
     let reconcileTimer = null;
     let reconcileCountdown = 0;
@@ -503,6 +548,12 @@
     }
 
     function renderSchoolCard(schoolDef, snap, sourceLabel, flash = false) {
+      if (snap !== undefined) stateBySchool[schoolDef.id] = snap;
+      if (sourceLabel) lastSourceBySchool[schoolDef.id] = sourceLabel;
+      const curSnap = stateBySchool[schoolDef.id] || null;
+      const curAccess = accessBySchool[schoolDef.id] || null;
+      const curSource = lastSourceBySchool[schoolDef.id] || "Waiting for REST init";
+
       const cardId = `card-${schoolDef.id}`;
       let card = document.getElementById(cardId);
       if (!card) {
@@ -511,11 +562,17 @@
         document.getElementById("schoolsGrid").appendChild(card);
       }
 
-      const overall = snap?.overall_status || "OFFLINE";
-      const powerMode = snap?.power_mode || "UNKNOWN";
-      const fireActive = Boolean(snap?.fire_alarm_active);
-      const isStale = snap ? Boolean(snap.is_stale) : true;
-      const points = snap?.points || {};
+      const powerOverall = curSnap?.overall_status || "OFFLINE";
+      const accessOverall = curAccess?.overall_status || "NORMAL";
+      const overall = (powerOverall === "CRITICAL" || accessOverall === "CRITICAL")
+        ? "CRITICAL"
+        : (powerOverall === "WARNING" || accessOverall === "WARNING")
+          ? "WARNING"
+          : powerOverall;
+      const powerMode = curSnap?.power_mode || "UNKNOWN";
+      const fireActive = Boolean(curSnap?.fire_alarm_active);
+      const isStale = curSnap ? Boolean(curSnap.is_stale) : true;
+      const points = curSnap?.points || {};
 
       card.className = `school-card status-${overall}`;
       if (flash) {
@@ -539,6 +596,22 @@
         `;
       }).join("");
 
+      const doors = curAccess?.doors || [];
+      const doorsHtml = doors.length
+        ? doors.map(d => {
+            const sevCls = d.severity === "CRITICAL" ? "door-crit" : (d.severity === "HIGH" || d.severity === "WARNING") ? "door-warn" : "";
+            return `
+              <div class="door-card ${sevCls}" title="${d.door_id} | ${d.brick_equipment_uri || ''}">
+                <div class="point-left">
+                  <div class="point-name">${d.door_name} <span style="color:#64748b;font-weight:400;">(${d.door_id})</span></div>
+                  <div class="point-raw">${d.last_event_name} · ${d.last_reader_name || "Reader"} · ${(d.last_event_time || "").slice(11, 19)}Z</div>
+                </div>
+                <span class="point-status st-${d.door_state}">${d.door_state}</span>
+              </div>
+            `;
+          }).join("")
+        : `<div class="door-card"><div class="point-left"><div class="point-name">${schoolDef.defaultDoorName}</div><div class="point-raw">No HikCentral events yet</div></div><span class="point-status st-UNKNOWN">IDLE</span></div>`;
+
       card.innerHTML = `
         <div class="school-head">
           <div class="school-title">
@@ -548,8 +621,8 @@
             </h2>
             <div class="school-meta">
               <span>ID: ${schoolDef.id}</span>
-              <span>Source: ${sourceLabel}</span>
-              <span>HB: ${snap?.last_heartbeat_at || "—"}</span>
+              <span>Source: ${curSource}</span>
+              <span>HB: ${curSnap?.last_heartbeat_at || "—"}</span>
             </div>
           </div>
           <div class="school-badges">
@@ -559,17 +632,37 @@
           </div>
         </div>
 
-        <div class="schematic-box">${buildSchematicSvg(snap)}</div>
+        <div class="schematic-box">${buildSchematicSvg(curSnap)}</div>
 
         <div class="points-grid">${pointsHtml}</div>
 
         <div class="sim-strip">
-          <span class="sim-label">Simulate via CDE API (POST /v1/niagara/power-status):</span>
+          <span class="sim-label">Simulate Power (POST /v1/niagara/power-status):</span>
           <div class="sim-buttons">
             <button class="btn btn-emerald" onclick="simulateScenario('${schoolDef.vendorKey}', 'normal')">Normal</button>
             <button class="btn btn-amber" onclick="simulateScenario('${schoolDef.vendorKey}', 'sceco_fail')">SCECO L1 Fail</button>
             <button class="btn btn-danger" onclick="simulateScenario('${schoolDef.vendorKey}', 'ups_fail')">UPS Outage</button>
             <button class="btn btn-danger" onclick="simulateScenario('${schoolDef.vendorKey}', 'fire')">Fire Alarm</button>
+          </div>
+        </div>
+
+        <div class="access-section">
+          <div class="access-head">
+            <h3>
+              HikCentral Access Control Doors
+              <span class="pill ${badgeClassForOverall(accessOverall)}">${accessOverall}</span>
+            </h3>
+            <span class="sim-label">${doors.length} active door(s) · alarms: ${curAccess?.active_alarm_count ?? 0}</span>
+          </div>
+          <div class="doors-grid">${doorsHtml}</div>
+          <div class="sim-strip" style="border-top:none;padding-top:2px;">
+            <span class="sim-label">Simulate Access (POST /v1/hikvision/events):</span>
+            <div class="sim-buttons">
+              <button class="btn btn-emerald" onclick="simulateAccess('${schoolDef.id}', 196893)">Face Granted</button>
+              <button class="btn" onclick="simulateAccess('${schoolDef.id}', 199169)">Door Closed</button>
+              <button class="btn btn-amber" onclick="simulateAccess('${schoolDef.id}', 197151)">Access Denied</button>
+              <button class="btn btn-danger" onclick="simulateAccess('${schoolDef.id}', 198657)">Force Open</button>
+            </div>
           </div>
         </div>
       `;
@@ -587,31 +680,43 @@
       return headers;
     }
 
-    // TIER 2: Initialize / Reconcile from CDE REST API
+    // TIER 2: Initialize / Reconcile Power + Hikvision Access from CDE REST API
     async function fetchInitialFromRest(reason = "boot") {
       const baseUrl = document.getElementById("apiBaseUrl").value.trim().replace(/\/+$/, "");
-      const url = `${baseUrl}/v1/schools/power-status`;
+      const powerUrl = `${baseUrl}/v1/schools/power-status`;
+      const accessUrl = `${baseUrl}/v1/hikvision/doors/status`;
       setRestIndicator("warn", reason === "boot" ? "Initializing..." : "Syncing...");
       try {
-        const resp = await fetch(url, { headers: getRestHeaders(false) });
-        if (!resp.ok) {
-          const errText = await resp.text();
-          throw new Error(`HTTP ${resp.status}: ${errText.slice(0, 140)}`);
+        const [powerResp, accessResp] = await Promise.all([
+          fetch(powerUrl, { headers: getRestHeaders(false) }),
+          fetch(accessUrl, { headers: getRestHeaders(false) }).catch(() => null),
+        ]);
+        if (!powerResp.ok) {
+          const errText = await powerResp.text();
+          throw new Error(`HTTP ${powerResp.status}: ${errText.slice(0, 140)}`);
         }
-        const data = await resp.json();
-        const schools = data.schools || [];
+        const powerData = await powerResp.json();
+        if (accessResp && accessResp.ok) {
+          const accessData = await accessResp.json();
+          (accessData.schools || []).forEach(a => {
+            accessBySchool[a.school_id] = a;
+          });
+        }
+        const schools = powerData.schools || [];
         schools.forEach(snap => {
-          stateBySchool[snap.school_id] = snap;
           const def = SCHOOLS.find(s => s.id === snap.school_id);
           if (def) {
             renderSchoolCard(def, snap, reason === "boot" ? "REST Boot" : "REST Reconcile", false);
           }
         });
         setRestIndicator("ok", `Synced (${nowTimeStr()})`);
-        appendLog("REST", `GET /v1/schools/power-status (${reason}) -> hydrated ${schools.length} schools.`);
+        appendLog(
+          "REST",
+          `GET /v1/schools/power-status + /v1/hikvision/doors/status (${reason}) -> hydrated ${schools.length} schools.`
+        );
       } catch (err) {
         setRestIndicator("err", "Failed");
-        appendLog("ERR", `REST ${url} failed: ${err.message}. (Check Kong CORS plugin or API key)`);
+        appendLog("ERR", `REST ${powerUrl} failed: ${err.message}. (Check Kong CORS plugin or API key)`);
       }
     }
 
@@ -643,13 +748,19 @@
 
       mqttClient.on("connect", () => {
         setMqIndicator("ok", "Connected (WSS/WS)");
-        appendLog("SYS", "Connected to Mosquitto! Subscribing to schools/+/power/status & schools/+/power/+/events (QoS 1).");
-        mqttClient.subscribe(["schools/+/power/status", "schools/+/power/+/events"], { qos: 1 }, (err, granted) => {
+        const topics = [
+          "schools/+/power/status",
+          "schools/+/power/+/events",
+          "schools/+/access/status",
+          "schools/+/access/+/events",
+        ];
+        appendLog("SYS", "Connected to Mosquitto! Subscribing to Power & Access topics (QoS 1).");
+        mqttClient.subscribe(topics, { qos: 1 }, (err, granted) => {
           if (err) {
             appendLog("ERR", `MQTT subscribe error: ${err.message}`);
           } else {
-            const topics = (granted || []).map(g => `${g.topic} (qos ${g.qos})`).join(", ");
-            appendLog("SYS", `Subscribed: ${topics}`);
+            const summary = (granted || []).map(g => `${g.topic} (qos ${g.qos})`).join(", ");
+            appendLog("SYS", `Subscribed: ${summary}`);
           }
         });
       });
@@ -658,17 +769,33 @@
         const text = payloadBuf.toString("utf-8");
         try {
           const msg = JSON.parse(text);
+          const retainNote = packet?.retain ? " [RETAINED]" : "";
           if (topic.endsWith("/power/status")) {
             const schoolId = msg.school_id;
-            stateBySchool[schoolId] = msg;
             const def = SCHOOLS.find(s => s.id === schoolId);
-            const retainNote = packet?.retain ? " [RETAINED]" : "";
             if (def) {
               renderSchoolCard(def, msg, packet?.retain ? "MQ Retained" : "MQ Live Push", true);
             }
             appendLog(
               "MQ-SNAP",
               `${topic}${retainNote} -> ${schoolId} overall=${msg.overall_status}, power_mode=${msg.power_mode}, fire=${msg.fire_alarm_active}, stale=${msg.is_stale}`
+            );
+          } else if (topic.endsWith("/access/status")) {
+            const schoolId = msg.school_id;
+            accessBySchool[schoolId] = msg;
+            const def = SCHOOLS.find(s => s.id === schoolId);
+            if (def) {
+              renderSchoolCard(def, undefined, packet?.retain ? "MQ Retained (Access)" : "MQ Live Push (Access)", true);
+            }
+            appendLog(
+              "MQ-ACS",
+              `${topic}${retainNote} -> ${schoolId} overall=${msg.overall_status}, doors=${msg.door_count}, alarms=${msg.active_alarm_count}`
+            );
+          } else if (topic.includes("/access/") && topic.endsWith("/events")) {
+            const d = msg.data || {};
+            appendLog(
+              "MQ-ACS",
+              `${topic} -> ${d.door_name} (${d.door_id}): ${d.event_name} [${d.door_state}] card=${d.card_no_masked ?? "n/a"} severity=${d.severity}`
             );
           } else if (topic.endsWith("/events")) {
             const d = msg.data || {};
@@ -778,6 +905,59 @@
         );
       } catch (err) {
         appendLog("ERR", `Simulate POST failed: ${err.message}`);
+      }
+    }
+
+    // Optional built-in simulator to trigger HikCentral OnEventNotify webhooks -> MQ -> Twin
+    async function simulateAccess(schoolId, eventType) {
+      const def = SCHOOLS.find(s => s.id === schoolId);
+      const nowIso = new Date().toISOString();
+      const eventId = `SIM-HIK-${schoolId}-${eventType}-${Date.now()}`;
+      const payload = {
+        method: "OnEventNotify",
+        params: {
+          sendTime: nowIso,
+          ability: "event_acs",
+          events: [
+            {
+              eventId,
+              srcIndex: def?.defaultDoorIndex || "7",
+              srcType: "door",
+              srcName: def?.defaultDoorName || "Door 01",
+              eventType,
+              status: 0,
+              happenTime: nowIso,
+              data: {
+                cardNo: "18446744073609551872",
+                personId: "4",
+                personCode: "1234567",
+                personType: "0",
+                checkInAndOutType: 0,
+                readerIndexCode: "1",
+                readerName: "Cardreader 01",
+              },
+            },
+          ],
+        },
+        isHistory: 0,
+      };
+      const baseUrl = document.getElementById("apiBaseUrl").value.trim().replace(/\/+$/, "");
+      const url = `${baseUrl}/v1/hikvision/events/${schoolId}`;
+      try {
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: getRestHeaders(true),
+          body: JSON.stringify(payload),
+        });
+        const body = await resp.json();
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${JSON.stringify(body)}`);
+        const ev = body.events?.[0];
+        appendLog(
+          "SIM",
+          `POST /v1/hikvision/events/${schoolId} (eventType=${eventType}) -> ${ev?.event_name} [${ev?.door_state}] (watching MQ for live twin refresh...)`
+        );
+      } catch (err) {
+        appendLog("ERR", `Simulate Access POST failed: ${err.message}`);
       }
     }
 

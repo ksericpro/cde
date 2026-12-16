@@ -1,0 +1,188 @@
+@prefix brick: <https://brickschema.org/schema/Brick#> .
+@prefix ref:   <https://brickschema.org/schema/Brick/ref#> .
+@prefix cde:   <https://cde.somesolutions.xyz/schema/building#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl:   <http://www.w3.org/2002/07/owl#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+
+# =============================================================================
+# CDE Building Vertical — HikCentral Pro (Hikvision) Access Control Brick Model
+# Sites: MoE Boys School (MOE_BOYS_SCHOOL) & MoE Girls School (MOE_GIRLS_SCHOOL)
+# Ontology Version: 1.4.0
+#
+# Cross-vertical topology:
+#   Main_UPS --[brick:feeds]--> Hikvision Access Door Controller / Reader
+# Enables automatic Knowledge Graph root-cause correlation when a school UPS
+# outage coincides with door access controller alarms or offline events.
+# =============================================================================
+
+<urn:brick:ontology:cde:HIKVISION_MOE_ACCESS> a owl:Ontology ;
+    rdfs:label "CDE MoE Schools HikCentral Pro Access Control Brick Model" ;
+    owl:versionInfo "1.4.0" .
+
+# =============================================================================
+# 1. MOE BOYS SCHOOL — Access Doors & Readers
+# =============================================================================
+
+<urn:brick:site:MOE_BOYS_SCHOOL> a brick:Site ;
+    rdfs:label "Boys School" ;
+    cde:schoolId "MOE_BOYS_SCHOOL" ;
+    brick:hasPart <urn:brick:site:MOE_BOYS_SCHOOL:building:Main_Building> .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:building:Main_Building> a brick:Building ;
+    rdfs:label "Boys School Main Building" ;
+    cde:buildingId "Main_Building" ;
+    brick:hasPart <urn:brick:site:MOE_BOYS_SCHOOL:floor:Level_1> .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:floor:Level_1> a brick:Floor ;
+    rdfs:label "Level 1" ;
+    cde:level "1" ;
+    brick:hasPart <urn:brick:site:MOE_BOYS_SCHOOL:room:Main_Entrance_Lobby> .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:room:Main_Entrance_Lobby> a brick:Room ;
+    rdfs:label "Main Entrance Lobby" ;
+    cde:roomId "Main_Entrance_Lobby" .
+
+# Power-to-Access FEEDS edge from Boys School Main UPS
+<urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_UPS>
+    brick:feeds <urn:brick:site:MOE_BOYS_SCHOOL:equip:HIK-DOOR-7>,
+                <urn:brick:site:MOE_BOYS_SCHOOL:equip:HIK-DOOR-8> .
+
+# Door 01 (srcIndex: "7" — matches HikCentral OpenAPI sample)
+<urn:brick:site:MOE_BOYS_SCHOOL:equip:HIK-DOOR-7> a brick:Access_Control_Equipment ;
+    rdfs:label "Door 01" ;
+    brick:hasLocation <urn:brick:site:MOE_BOYS_SCHOOL:room:Main_Entrance_Lobby> ;
+    brick:feeds <urn:brick:site:MOE_BOYS_SCHOOL:equip:HIK-READER-1> .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:equip:HIK-READER-1> a brick:Access_Reader ;
+    rdfs:label "Cardreader 01" ;
+    brick:hasLocation <urn:brick:site:MOE_BOYS_SCHOOL:room:Main_Entrance_Lobby> .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:point:HIK-BOYS-DOOR-7_Status> a brick:Status ;
+    rdfs:label "Boys School Door 01 Access Status" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:HIK-DOOR-7> ;
+    cde:subsystem "hikvision_access" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "HIK-DOOR-7" ;
+        cde:fieldName "eventType"
+    ] .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:point:HIK-BOYS-DOOR-7_Alarm> a brick:Alarm ;
+    rdfs:label "Boys School Door 01 Access Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:HIK-DOOR-7> ;
+    cde:subsystem "hikvision_access" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "HIK-DOOR-7" ;
+        cde:fieldName "eventType"
+    ] .
+
+# Door 02 (srcIndex: "8")
+<urn:brick:site:MOE_BOYS_SCHOOL:equip:HIK-DOOR-8> a brick:Access_Control_Equipment ;
+    rdfs:label "Door 02" ;
+    brick:hasLocation <urn:brick:site:MOE_BOYS_SCHOOL:room:Main_Entrance_Lobby> .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:point:HIK-BOYS-DOOR-8_Status> a brick:Status ;
+    rdfs:label "Boys School Door 02 Access Status" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:HIK-DOOR-8> ;
+    cde:subsystem "hikvision_access" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "HIK-DOOR-8" ;
+        cde:fieldName "eventType"
+    ] .
+
+<urn:brick:site:MOE_BOYS_SCHOOL:point:HIK-BOYS-DOOR-8_Alarm> a brick:Alarm ;
+    rdfs:label "Boys School Door 02 Access Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_BOYS_SCHOOL:equip:HIK-DOOR-8> ;
+    cde:subsystem "hikvision_access" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "HIK-DOOR-8" ;
+        cde:fieldName "eventType"
+    ] .
+
+# =============================================================================
+# 2. MOE GIRLS SCHOOL — Access Doors & Readers
+# =============================================================================
+
+<urn:brick:site:MOE_GIRLS_SCHOOL> a brick:Site ;
+    rdfs:label "Girls School" ;
+    cde:schoolId "MOE_GIRLS_SCHOOL" ;
+    brick:hasPart <urn:brick:site:MOE_GIRLS_SCHOOL:building:Main_Building> .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:building:Main_Building> a brick:Building ;
+    rdfs:label "Girls School Main Building" ;
+    cde:buildingId "Main_Building" ;
+    brick:hasPart <urn:brick:site:MOE_GIRLS_SCHOOL:floor:Level_1> .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:floor:Level_1> a brick:Floor ;
+    rdfs:label "Level 1" ;
+    cde:level "1" ;
+    brick:hasPart <urn:brick:site:MOE_GIRLS_SCHOOL:room:Main_Entrance_Lobby> .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:room:Main_Entrance_Lobby> a brick:Room ;
+    rdfs:label "Main Entrance Lobby" ;
+    cde:roomId "Main_Entrance_Lobby" .
+
+# Power-to-Access FEEDS edge from Girls School Main UPS
+<urn:brick:site:MOE_GIRLS_SCHOOL:equip:Main_UPS>
+    brick:feeds <urn:brick:site:MOE_GIRLS_SCHOOL:equip:HIK-DOOR-101>,
+                <urn:brick:site:MOE_GIRLS_SCHOOL:equip:HIK-DOOR-102> .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:equip:HIK-DOOR-101> a brick:Access_Control_Equipment ;
+    rdfs:label "Girls Door 01" ;
+    brick:hasLocation <urn:brick:site:MOE_GIRLS_SCHOOL:room:Main_Entrance_Lobby> .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:HIK-GIRLS-DOOR-101_Status> a brick:Status ;
+    rdfs:label "Girls School Door 01 Access Status" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:HIK-DOOR-101> ;
+    cde:subsystem "hikvision_access" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "HIK-DOOR-101" ;
+        cde:fieldName "eventType"
+    ] .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:HIK-GIRLS-DOOR-101_Alarm> a brick:Alarm ;
+    rdfs:label "Girls School Door 01 Access Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:HIK-DOOR-101> ;
+    cde:subsystem "hikvision_access" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "HIK-DOOR-101" ;
+        cde:fieldName "eventType"
+    ] .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:equip:HIK-DOOR-102> a brick:Access_Control_Equipment ;
+    rdfs:label "Girls Door 02" ;
+    brick:hasLocation <urn:brick:site:MOE_GIRLS_SCHOOL:room:Main_Entrance_Lobby> .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:HIK-GIRLS-DOOR-102_Status> a brick:Status ;
+    rdfs:label "Girls School Door 02 Access Status" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:HIK-DOOR-102> ;
+    cde:subsystem "hikvision_access" ;
+    cde:pointRole "status" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "HIK-DOOR-102" ;
+        cde:fieldName "eventType"
+    ] .
+
+<urn:brick:site:MOE_GIRLS_SCHOOL:point:HIK-GIRLS-DOOR-102_Alarm> a brick:Alarm ;
+    rdfs:label "Girls School Door 02 Access Alarm" ;
+    brick:isPointOf <urn:brick:site:MOE_GIRLS_SCHOOL:equip:HIK-DOOR-102> ;
+    cde:subsystem "hikvision_access" ;
+    cde:pointRole "alarm" ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "HIK-DOOR-102" ;
+        cde:fieldName "eventType"
+    ] .

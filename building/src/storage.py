@@ -96,6 +96,18 @@ class BronzeLakeWriter:
             content_type="application/gzip",
         )
 
+    def write_hikvision_raw_event(self, raw_payload: dict[str, Any], event_time: datetime, event_id: str) -> str:
+        dt_part = event_time.astimezone(timezone.utc).strftime("%Y-%m-%d")
+        safe_id = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in event_id)
+        key = f"building/hikvision/dt={dt_part}/{safe_id}.json.gz"
+        compressed = gzip.compress(json.dumps(raw_payload, separators=(",", ":")).encode("utf-8"))
+        return self.lake.put_bytes(
+            self.settings.minio_bucket_raw,
+            key,
+            compressed,
+            content_type="application/gzip",
+        )
+
 
 class MemoryStore:
     """In-memory implementation of ontology, kg, raw, silver, and smart_building tables."""
@@ -117,6 +129,10 @@ class MemoryStore:
         self.sicc_raw: dict[str, dict[str, Any]] = {}
         self.sicc_silver: list[dict[str, Any]] = []
         self.sicc_gold: dict[tuple[Any, ...], dict[str, Any]] = {}
+        self.hikvision_raw: dict[str, dict[str, Any]] = {}
+        self.hikvision_silver: list[dict[str, Any]] = []
+        self.door_latest_status: dict[str, dict[str, Any]] = {}
+        self.hikvision_gold: dict[tuple[Any, ...], dict[str, Any]] = {}
         self.correlations: dict[str, dict[str, Any]] = {}
 
         if ttl_path and ttl_path.exists():
@@ -457,6 +473,115 @@ class MemoryStore:
             rows = [r for r in rows if str(r["confidence"]).upper() == confidence.upper()]
         rows.sort(key=lambda r: (r["root_cause_time"], -r["hop_distance"]), reverse=True)
         return rows[:limit]
+
+    def insert_hikvision_raw(self, record: dict[str, Any]) -> bool:
+        eid = str(record["event_id"])
+        if eid in self.hikvision_raw:
+            return False
+        self.hikvision_raw[eid] = record
+        return True
+
+    def insert_hikvision_silver(self, record: dict[str, Any]) -> None:
+        for existing in self.hikvision_silver:
+            if existing["event_id"] == record["event_id"]:
+                return
+        self.hikvision_silver.append(record)
+
+    def upsert_door_latest_status(self, record: dict[str, Any]) -> None:
+        door_id = record["door_id"]
+        existing = self.door_latest_status.get(door_id)
+        if existing is None or _parse_dt(record["last_event_time"]) >= _parse_dt(existing["last_event_time"]):
+            self.door_latest_status[door_id] = record
+
+    def list_door_latest_statuses(self, school_id: str | None = None) -> list[dict[str, Any]]:
+        rows = list(self.door_latest_status.values())
+        if school_id:
+            rows = [r for r in rows if r["school_id"] == school_id]
+        return sorted(rows, key=lambda r: (r["school_id"], r["door_id"]))
+
+    def query_hikvision_events(
+        self,
+        *,
+        school_id: str | None = None,
+        door_id: str | None = None,
+        event_category: str | None = None,
+        simulated: bool | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        rows = list(self.hikvision_silver)
+        if school_id:
+            rows = [r for r in rows if r["school_id"] == school_id]
+        if door_id:
+            rows = [r for r in rows if r["door_id"] == door_id]
+        if event_category:
+            rows = [r for r in rows if r["event_category"] == event_category.upper()]
+        if simulated is not None:
+            rows = [r for r in rows if bool(r["is_simulated"]) == simulated]
+        rows.sort(key=lambda r: (_parse_dt(r["happen_time"]), r["event_id"]), reverse=True)
+        return rows[:limit]
+
+    def get_hikvision_event(self, event_id: str) -> dict[str, Any] | None:
+        for r in self.hikvision_silver:
+            if r["event_id"] == event_id:
+                return r
+        return None
+
+    def refresh_hikvision_gold_rollups(self, school_id: str, door_id: str) -> int:
+        matching = [
+            r for r in self.hikvision_silver if r["school_id"] == school_id and r["door_id"] == door_id
+        ]
+        if not matching:
+            return 0
+        grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+        for r in matching:
+            dt = _parse_dt(r["happen_time"]).astimezone(timezone.utc)
+            h_bucket = dt.replace(minute=0, second=0, microsecond=0)
+            d_bucket = dt.replace(hour=0, minute=0, second=0, microsecond=0)
+            for gran, bucket in (("HOURLY", h_bucket), ("DAILY", d_bucket)):
+                key = (school_id, door_id, _iso_utc(bucket), gran, bool(r["is_simulated"]))
+                grouped.setdefault(key, []).append(r)
+
+        written = 0
+        for key, evs in grouped.items():
+            evs.sort(key=lambda x: _parse_dt(x["happen_time"]))
+            last = evs[-1]
+            self.hikvision_gold[key] = {
+                "school_id": school_id,
+                "door_id": door_id,
+                "door_name": last["door_name"],
+                "brick_equipment_uri": last.get("brick_equipment_uri"),
+                "time_bucket": key[2],
+                "granularity": key[3],
+                "is_simulated": key[4],
+                "total_events": len(evs),
+                "granted_count": sum(1 for e in evs if e["event_category"] == "ACCESS_GRANTED"),
+                "denied_count": sum(1 for e in evs if e["event_category"] == "ACCESS_DENIED"),
+                "forced_open_count": sum(1 for e in evs if e["door_state"] == "FORCED_OPEN"),
+                "tailgating_count": sum(1 for e in evs if e["door_state"] == "TAILGATING"),
+                "door_alarm_count": sum(1 for e in evs if e["event_category"] == "DOOR_ALARM"),
+                "latest_door_state": last["door_state"],
+                "latest_event_type": int(last["event_type"]),
+                "latest_severity": last["severity"],
+            }
+            written += 1
+        return written
+
+    def query_hikvision_gold_rollups(
+        self,
+        *,
+        school_id: str | None = None,
+        granularity: str = "HOURLY",
+        include_simulated: bool = False,
+    ) -> list[dict[str, Any]]:
+        rows = [
+            r
+            for r in self.hikvision_gold.values()
+            if r["granularity"] == granularity
+            and (not school_id or r["school_id"] == school_id)
+            and (include_simulated or not bool(r["is_simulated"]))
+        ]
+        rows.sort(key=lambda r: (_iso_utc(_parse_dt(r["time_bucket"])), r["door_id"]), reverse=True)
+        return rows
 
     def traverse_kg(
         self,
@@ -1065,4 +1190,246 @@ class PostgresStore:
         """
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(sql, (asset_uri, asset_uri, relation_type, relation_type, max_hops))
+            return list(cur.fetchall())
+
+    def insert_hikvision_raw(self, record: dict[str, Any]) -> bool:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO raw.hikvision_events (
+                    event_id, method, ability, src_index, src_type, src_name,
+                    event_type, is_history, is_simulated, send_time, happen_time,
+                    s3_object_key, raw_payload, is_quarantined, quarantine_reason
+                ) VALUES (
+                    %(event_id)s, %(method)s, %(ability)s, %(src_index)s, %(src_type)s, %(src_name)s,
+                    %(event_type)s, %(is_history)s, %(is_simulated)s, %(send_time)s, %(happen_time)s,
+                    %(s3_object_key)s, %(raw_payload)s::jsonb, %(is_quarantined)s, %(quarantine_reason)s
+                )
+                ON CONFLICT (event_id) DO NOTHING
+                RETURNING raw_id
+                """,
+                {**record, "raw_payload": json.dumps(record["raw_payload"])},
+            )
+            inserted = cur.fetchone() is not None
+            conn.commit()
+            return inserted
+
+    def insert_hikvision_silver(self, record: dict[str, Any]) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO silver.fact_hikvision_events (
+                    event_id, school_id, door_id, door_name, reader_index, reader_name,
+                    event_type, event_name, event_category, severity, door_state,
+                    person_id, person_code, person_type, card_no_masked, check_in_out_type,
+                    pic_uri, is_history, is_simulated, happen_time,
+                    building_id, building_name, level, room_name,
+                    brick_building_uri, brick_room_uri, brick_equipment_uri, brick_equipment_class,
+                    brick_point_uri, brick_point_class, subsystem
+                ) VALUES (
+                    %(event_id)s, %(school_id)s, %(door_id)s, %(door_name)s, %(reader_index)s, %(reader_name)s,
+                    %(event_type)s, %(event_name)s, %(event_category)s, %(severity)s, %(door_state)s,
+                    %(person_id)s, %(person_code)s, %(person_type)s, %(card_no_masked)s, %(check_in_out_type)s,
+                    %(pic_uri)s, %(is_history)s, %(is_simulated)s, %(happen_time)s,
+                    %(building_id)s, %(building_name)s, %(level)s, %(room_name)s,
+                    %(brick_building_uri)s, %(brick_room_uri)s, %(brick_equipment_uri)s, %(brick_equipment_class)s,
+                    %(brick_point_uri)s, %(brick_point_class)s, %(subsystem)s
+                )
+                ON CONFLICT (event_id) DO NOTHING
+                """,
+                record,
+            )
+            conn.commit()
+
+    def upsert_door_latest_status(self, record: dict[str, Any]) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO silver.door_latest_status (
+                    door_id, school_id, door_name, last_event_id, last_event_type, last_event_name,
+                    event_category, door_state, severity, last_person_code, last_reader_name,
+                    is_simulated, last_event_time,
+                    building_id, building_name, level, room_name,
+                    brick_building_uri, brick_room_uri, brick_equipment_uri, brick_equipment_class
+                ) VALUES (
+                    %(door_id)s, %(school_id)s, %(door_name)s, %(last_event_id)s, %(last_event_type)s, %(last_event_name)s,
+                    %(event_category)s, %(door_state)s, %(severity)s, %(last_person_code)s, %(last_reader_name)s,
+                    %(is_simulated)s, %(last_event_time)s,
+                    %(building_id)s, %(building_name)s, %(level)s, %(room_name)s,
+                    %(brick_building_uri)s, %(brick_room_uri)s, %(brick_equipment_uri)s, %(brick_equipment_class)s
+                )
+                ON CONFLICT (door_id) DO UPDATE SET
+                    door_name = EXCLUDED.door_name,
+                    last_event_id = EXCLUDED.last_event_id,
+                    last_event_type = EXCLUDED.last_event_type,
+                    last_event_name = EXCLUDED.last_event_name,
+                    event_category = EXCLUDED.event_category,
+                    door_state = EXCLUDED.door_state,
+                    severity = EXCLUDED.severity,
+                    last_person_code = EXCLUDED.last_person_code,
+                    last_reader_name = EXCLUDED.last_reader_name,
+                    is_simulated = EXCLUDED.is_simulated,
+                    last_event_time = EXCLUDED.last_event_time,
+                    updated_at = NOW()
+                WHERE EXCLUDED.last_event_time >= silver.door_latest_status.last_event_time
+                """,
+                record,
+            )
+            conn.commit()
+
+    def list_door_latest_statuses(self, school_id: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            if school_id:
+                cur.execute(
+                    "SELECT * FROM silver.door_latest_status WHERE school_id = %s ORDER BY door_id",
+                    (school_id,),
+                )
+            else:
+                cur.execute("SELECT * FROM silver.door_latest_status ORDER BY school_id, door_id")
+            return list(cur.fetchall())
+
+    def query_hikvision_events(
+        self,
+        *,
+        school_id: str | None = None,
+        door_id: str | None = None,
+        event_category: str | None = None,
+        simulated: bool | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        clauses = ["1=1"]
+        params: list[Any] = []
+        if school_id:
+            clauses.append("school_id = %s")
+            params.append(school_id)
+        if door_id:
+            clauses.append("door_id = %s")
+            params.append(door_id)
+        if event_category:
+            clauses.append("event_category = %s")
+            params.append(event_category.upper())
+        if simulated is not None:
+            clauses.append("is_simulated = %s")
+            params.append(simulated)
+        params.append(limit)
+        sql = f"""
+            SELECT *
+            FROM silver.fact_hikvision_events
+            WHERE {' AND '.join(clauses)}
+            ORDER BY happen_time DESC, event_id DESC
+            LIMIT %s
+        """
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            return list(cur.fetchall())
+
+    def get_hikvision_event(self, event_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM silver.fact_hikvision_events WHERE event_id = %s LIMIT 1", (event_id,))
+            return cur.fetchone()
+
+    def refresh_hikvision_gold_rollups(self, school_id: str, door_id: str) -> int:
+        sql = """
+            WITH src AS (
+                SELECT *
+                FROM silver.fact_hikvision_events
+                WHERE school_id = %s AND door_id = %s
+            ),
+            agg AS (
+                SELECT
+                    school_id,
+                    door_id,
+                    MAX(door_name) AS door_name,
+                    MAX(brick_equipment_uri) AS brick_equipment_uri,
+                    date_trunc('hour', happen_time AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS time_bucket,
+                    'HOURLY'::varchar(16) AS granularity,
+                    is_simulated,
+                    COUNT(*)::int AS total_events,
+                    COUNT(*) FILTER (WHERE event_category = 'ACCESS_GRANTED')::int AS granted_count,
+                    COUNT(*) FILTER (WHERE event_category = 'ACCESS_DENIED')::int AS denied_count,
+                    COUNT(*) FILTER (WHERE door_state = 'FORCED_OPEN')::int AS forced_open_count,
+                    COUNT(*) FILTER (WHERE door_state = 'TAILGATING')::int AS tailgating_count,
+                    COUNT(*) FILTER (WHERE event_category = 'DOOR_ALARM')::int AS door_alarm_count,
+                    (ARRAY_AGG(door_state ORDER BY happen_time DESC))[1] AS latest_door_state,
+                    (ARRAY_AGG(event_type ORDER BY happen_time DESC))[1] AS latest_event_type,
+                    (ARRAY_AGG(severity ORDER BY happen_time DESC))[1] AS latest_severity
+                FROM src
+                GROUP BY school_id, door_id, date_trunc('hour', happen_time AT TIME ZONE 'UTC'), is_simulated
+                UNION ALL
+                SELECT
+                    school_id,
+                    door_id,
+                    MAX(door_name) AS door_name,
+                    MAX(brick_equipment_uri) AS brick_equipment_uri,
+                    date_trunc('day', happen_time AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS time_bucket,
+                    'DAILY'::varchar(16) AS granularity,
+                    is_simulated,
+                    COUNT(*)::int AS total_events,
+                    COUNT(*) FILTER (WHERE event_category = 'ACCESS_GRANTED')::int AS granted_count,
+                    COUNT(*) FILTER (WHERE event_category = 'ACCESS_DENIED')::int AS denied_count,
+                    COUNT(*) FILTER (WHERE door_state = 'FORCED_OPEN')::int AS forced_open_count,
+                    COUNT(*) FILTER (WHERE door_state = 'TAILGATING')::int AS tailgating_count,
+                    COUNT(*) FILTER (WHERE event_category = 'DOOR_ALARM')::int AS door_alarm_count,
+                    (ARRAY_AGG(door_state ORDER BY happen_time DESC))[1] AS latest_door_state,
+                    (ARRAY_AGG(event_type ORDER BY happen_time DESC))[1] AS latest_event_type,
+                    (ARRAY_AGG(severity ORDER BY happen_time DESC))[1] AS latest_severity
+                FROM src
+                GROUP BY school_id, door_id, date_trunc('day', happen_time AT TIME ZONE 'UTC'), is_simulated
+            )
+            INSERT INTO smart_building.gold_hikvision_access_rollups (
+                school_id, door_id, door_name, brick_equipment_uri,
+                time_bucket, granularity, is_simulated,
+                total_events, granted_count, denied_count, forced_open_count,
+                tailgating_count, door_alarm_count,
+                latest_door_state, latest_event_type, latest_severity, computed_at
+            )
+            SELECT
+                school_id, door_id, door_name, brick_equipment_uri,
+                time_bucket, granularity, is_simulated,
+                total_events, granted_count, denied_count, forced_open_count,
+                tailgating_count, door_alarm_count,
+                latest_door_state, latest_event_type, latest_severity, NOW()
+            FROM agg
+            ON CONFLICT (school_id, door_id, time_bucket, granularity, is_simulated) DO UPDATE SET
+                door_name = EXCLUDED.door_name,
+                brick_equipment_uri = EXCLUDED.brick_equipment_uri,
+                total_events = EXCLUDED.total_events,
+                granted_count = EXCLUDED.granted_count,
+                denied_count = EXCLUDED.denied_count,
+                forced_open_count = EXCLUDED.forced_open_count,
+                tailgating_count = EXCLUDED.tailgating_count,
+                door_alarm_count = EXCLUDED.door_alarm_count,
+                latest_door_state = EXCLUDED.latest_door_state,
+                latest_event_type = EXCLUDED.latest_event_type,
+                latest_severity = EXCLUDED.latest_severity,
+                computed_at = NOW()
+        """
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, (school_id, door_id))
+            affected = cur.rowcount or 0
+            conn.commit()
+            return affected
+
+    def query_hikvision_gold_rollups(
+        self,
+        *,
+        school_id: str | None = None,
+        granularity: str = "HOURLY",
+        include_simulated: bool = False,
+    ) -> list[dict[str, Any]]:
+        clauses = ["granularity = %s"]
+        params: list[Any] = [granularity]
+        if school_id:
+            clauses.append("school_id = %s")
+            params.append(school_id)
+        if not include_simulated:
+            clauses.append("is_simulated = FALSE")
+        sql = f"""
+            SELECT *
+            FROM smart_building.gold_hikvision_access_rollups
+            WHERE {' AND '.join(clauses)}
+            ORDER BY time_bucket DESC, door_id ASC
+        """
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
             return list(cur.fetchall())

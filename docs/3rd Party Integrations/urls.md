@@ -26,6 +26,15 @@
 | `GET` | `https://isems-office-cde.somesolutions.xyz/v1/datamart/schools/MOE_BOYS_SCHOOL/summary?granularity=HOURLY` | BI / Ops (Gold Data Mart KPIs) |
 | `GET` | `https://isems-office-cde.somesolutions.xyz/v1/kg/assets/urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_SCECO_Incomer/impact` | Digital Twin / Ops (KG fault blast radius) |
 
+### Key HikCentral (Hikvision) Access Control Endpoints
+
+| Method | Endpoint | Consumer |
+| :---: | :--- | :--- |
+| `POST` | `https://isems-office-cde.somesolutions.xyz/v1/hikvision/events` | HikCentral Pro (`OnEventNotify` webhook push) |
+| `GET` | `https://isems-office-cde.somesolutions.xyz/v1/hikvision/doors/status?school_id=MOE_BOYS_SCHOOL` | Digital Twin (door status snapshot) |
+| `GET` | `https://isems-office-cde.somesolutions.xyz/v1/hikvision/events?school_id=MOE_BOYS_SCHOOL&limit=20` | Digital Twin / Ops (access & alarm history) |
+| `GET` | `https://isems-office-cde.somesolutions.xyz/v1/datamart/hikvision/MOE_BOYS_SCHOOL/summary?granularity=HOURLY` | BI / Ops (Gold access KPIs) |
+
 *(Note: Hitting the bare root `https://isems-office-cde.somesolutions.xyz/` returns Kong's expected `no Route matched with those values.`)*
 
 ---
@@ -44,17 +53,19 @@
 
 | Client Username | Password | Access / Topic ACL | Purpose |
 | :--- | :--- | :--- | :--- |
-| **`dt-power-sub`** | `DtPowerSub!2026` | **Subscribe only:** `schools/+/power/#` | **Digital Twin** (live retained snapshots + COV events) |
-| **`school-power-pub`** | `PowerPub!2026` | **Publish only:** `schools/+/power/#` | `cde-building-api` internal publisher |
+| **`dt-power-sub`** | `DtPowerSub!2026` | **Subscribe only:** `schools/+/power/#`, `schools/+/access/#` | **Digital Twin** (power & access live snapshots + events) |
+| **`school-power-pub`** | `PowerPub!2026` | **Publish only:** `schools/+/power/#`, `schools/+/access/#` | `cde-building-api` internal publisher |
 | **`cde-building-sub`** | `BuildingSub!2026` | **Subscribe only:** `schools/+/power/+/events` | `cde-building-api` internal subscriber |
 | **`cde-publisher`** | `CdePub!4mT#8nW2xV9kJ6p` | **Publish only:** `cde/#` | Internal CDE / n8n publisher |
 | **`client_alarms`** | `alarmpass123` | **Subscribe only:** `cde/alarms/#` | General alarms subscriber |
 | **`cedalo`** | `MqAdm!9xK#2vL8pQ4zR7wN` | Dynamic Security Admin *(internal)* | Used by Cedalo UI & `mosquitto_ctrl` |
 
-### Power Monitoring MQTT Topics
+### Power & Access Control MQTT Topics
 
-* `schools/{school_id}/power/status` — **Retained (`retain=True`)** full 8-point school snapshot + derived status (`MOE_BOYS_SCHOOL`, `MOE_GIRLS_SCHOOL`)
-* `schools/{school_id}/power/{sensor_id}/events` — Granular per-point CloudEvents 1.0 payload (COV state changes only)
+* `schools/{school_id}/power/status` — **Retained (`retain=True`)** full 8-point school power snapshot (`MOE_BOYS_SCHOOL`, `MOE_GIRLS_SCHOOL`)
+* `schools/{school_id}/power/{sensor_id}/events` — Granular per-point power CloudEvents 1.0 (COV state changes only)
+* `schools/{school_id}/access/status` — **Retained (`retain=True`)** latest HikCentral door status snapshot per school
+* `schools/{school_id}/access/{door_id}/events` — Live PII-masked access swipe & door alarm CloudEvents (suppressed when `isHistory=1`)
 
 ---
 

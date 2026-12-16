@@ -17,6 +17,7 @@ PUB_PASS="${2:-PowerPub!2026}"
 SUB_USER="${3:-cde-building-sub}"
 SUB_PASS="${4:-BuildingSub!2026}"
 TOPIC_PATTERN="${5:-schools/+/power/#}"
+ACCESS_TOPIC_PATTERN="schools/+/access/#"
 EVENTS_TOPIC_PATTERN="schools/+/power/+/events"
 DT_SUB_USER="${6:-dt-power-sub}"
 DT_SUB_PASS="${7:-DtPowerSub!2026}"
@@ -52,6 +53,7 @@ echo "================================================================="
 echo -e "\n[1/5] Creating Publisher role & client ($PUB_USER)..."
 dynsec createRole role-building-power-pub 2>/dev/null || true
 dynsec addRoleACL role-building-power-pub publishClientSend "$TOPIC_PATTERN" allow 2>/dev/null || true
+dynsec addRoleACL role-building-power-pub publishClientSend "$ACCESS_TOPIC_PATTERN" allow 2>/dev/null || true
 dynsec addRoleACL role-building-power-pub publishClientSend "$EVENTS_TOPIC_PATTERN" allow 2>/dev/null || true
 dynsec createClient "$PUB_USER" -p "$PUB_PASS" 2>/dev/null || true
 dynsec setClientPassword "$PUB_USER" "$PUB_PASS" 2>/dev/null || true
@@ -67,6 +69,7 @@ dynsec addClientRole "$SUB_USER" role-building-power-sub 2>/dev/null || true
 echo "[3/5] Creating Digital Twin read-only Subscriber role & client ($DT_SUB_USER)..."
 dynsec createRole role-dt-power-sub 2>/dev/null || true
 dynsec addRoleACL role-dt-power-sub subscribePattern "$TOPIC_PATTERN" allow 2>/dev/null || true
+dynsec addRoleACL role-dt-power-sub subscribePattern "$ACCESS_TOPIC_PATTERN" allow 2>/dev/null || true
 dynsec createClient "$DT_SUB_USER" -p "$DT_SUB_PASS" 2>/dev/null || true
 dynsec setClientPassword "$DT_SUB_USER" "$DT_SUB_PASS" 2>/dev/null || true
 dynsec addClientRole "$DT_SUB_USER" role-dt-power-sub 2>/dev/null || true

@@ -503,9 +503,9 @@ async def test_optergy_p864_brick_ontology_kg_and_smart_building_etl(tmp_path: P
     report = validate_brick_ttl(optergy_ttl)
     assert report.valid, f"Optergy Brick validation failed: {report.shacl_report_text} / {report.brickschema_report_text}"
 
-    # Multi-ontology directory sync loads SCH042 Power (1) + OPTERGY-SDC (12) + Proscalar (6) + SICC SOV_38ALT (22) + Niagara MoE (16) = 57 sensors
+    # Multi-ontology directory sync loads SCH042 Power (1) + OPTERGY-SDC (12) + Proscalar (6) + SICC SOV_38ALT (22) + Niagara MoE (16) + Hikvision MoE (4) = 61 sensors
     all_mappings = extract_brick_mappings(BASE_DIR / "ontology")
-    assert len(all_mappings) == 57
+    assert len(all_mappings) == 61
     optergy_mappings = [m for m in all_mappings if m["school_id"] == "OPTERGY-SDC"]
     assert len(optergy_mappings) == 12
 

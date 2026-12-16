@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from src.config import Settings, get_settings
 from src.cr2_audit import CR2AuditEmitter
 from src.enrichment_worker import EnrichmentWorker
+from src.hikvision_adapter import HikvisionService
 from src.models import (
     BrickContext,
     BrickPointsContext,
@@ -22,6 +23,8 @@ from src.models import (
     CloudEventPower,
     EquipmentMetric,
     Granularity,
+    HikvisionDoorControlRequest,
+    HikvisionWebhookResponse,
     IngestResponse,
     NiagaraIngestResponse,
     SchoolPowerStatusResponse,
@@ -59,6 +62,12 @@ def create_app(
         settings=cfg,
         store=store,
         worker=worker,
+    )
+    hikvision = HikvisionService(
+        settings=cfg,
+        store=store,
+        bronze_writer=worker.bronze_writer,
+        mqtt_publisher=niagara.mqtt,
     )
     cr2_audit = CR2AuditEmitter(
         enabled=cfg.cr2_audit_enabled,
@@ -131,6 +140,7 @@ def create_app(
     app.state.store = store
     app.state.worker = worker
     app.state.niagara = niagara
+    app.state.hikvision = hikvision
     app.state.cr2_audit = cr2_audit
 
     @app.get("/health", tags=["Health"])
@@ -142,6 +152,7 @@ def create_app(
             "ontology_version": cfg.ontology_version,
             "mqtt_enabled": cfg.mqtt_enabled,
             "mqtt_publish_enabled": cfg.mqtt_publish_enabled,
+            "hikvision_outbound_enabled": hikvision.client.is_configured,
         }
 
     @app.post(
@@ -1140,6 +1151,266 @@ def create_app(
             message=f"Served power status for {snapshot.school_id} ({snapshot.overall_status})",
         )
         return snapshot
+
+    # -------------------------------------------------------------------------
+    # HikCentral Pro (Hikvision) Access Control — Webhook, DT, Data Mart & HCP
+    # -------------------------------------------------------------------------
+
+    async def _handle_hikvision_webhook(
+        payload: dict[str, Any],
+        request: Request,
+        school_override: str | None = None,
+        x_simulated: bool = False,
+        token: str | None = None,
+    ) -> HikvisionWebhookResponse:
+        simulated = bool(x_simulated or payload.get("simulated", False))
+        try:
+            res = await hikvision.ingest_webhook(
+                payload,
+                school_override=school_override,
+                simulated=simulated,
+                token_header=token,
+            )
+        except PermissionError as exc:
+            cr2_audit.emit(
+                log_type="error",
+                action="verify_hikvision_token",
+                target=request.url.path,
+                result="failure",
+                request=request,
+                reason="invalid_hikvision_webhook_token",
+                http_status=401,
+                message=str(exc),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=str(exc),
+            ) from exc
+        except ValueError as exc:
+            cr2_audit.emit(
+                log_type="error",
+                action="ingest_hikvision_events",
+                target=request.url.path,
+                result="failure",
+                request=request,
+                reason="invalid_hikvision_payload",
+                http_status=422,
+                message=str(exc),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            ) from exc
+
+        has_critical = any(
+            e.status == "accepted" and not e.is_history and e.severity in ("HIGH", "CRITICAL")
+            for e in res.events
+        )
+        cr2_audit.emit(
+            log_type="alert_sent" if (has_critical and not simulated) else "api_call",
+            action="hikvision_access_alarm" if has_critical else "ingest_hikvision_events",
+            target=request.url.path,
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"HikCentral webhook: processed={res.processed}, deduplicated={res.deduplicated}, is_history={res.is_history}",
+        )
+        return res
+
+    @app.post(
+        "/v1/hikvision/events",
+        response_model=HikvisionWebhookResponse,
+        tags=["Hikvision Access Control"],
+        summary="Receive HikCentral Pro OnEventNotify webhook (event_acs), persist to Data Mart & push to MQ",
+    )
+    async def ingest_hikvision_events(
+        payload: dict[str, Any],
+        request: Request,
+        x_simulated: bool = Header(default=False, alias="X-Simulated"),
+        token: str | None = Header(default=None, alias="token"),
+    ) -> HikvisionWebhookResponse:
+        return await _handle_hikvision_webhook(
+            payload, request, x_simulated=x_simulated, token=token
+        )
+
+    @app.post(
+        "/v1/hikvision/events/{school_id}",
+        response_model=HikvisionWebhookResponse,
+        tags=["Hikvision Access Control"],
+        summary="Receive HikCentral Pro webhook scoped to a specific school (MOE_BOYS_SCHOOL / MOE_GIRLS_SCHOOL)",
+    )
+    async def ingest_hikvision_events_for_school(
+        school_id: str,
+        payload: dict[str, Any],
+        request: Request,
+        x_simulated: bool = Header(default=False, alias="X-Simulated"),
+        token: str | None = Header(default=None, alias="token"),
+    ) -> HikvisionWebhookResponse:
+        return await _handle_hikvision_webhook(
+            payload,
+            request,
+            school_override=school_id,
+            x_simulated=x_simulated,
+            token=token,
+        )
+
+    @app.get(
+        "/v1/hikvision/doors/status",
+        tags=["Hikvision Access Control", "Digital Twin"],
+        summary="Get latest HikCentral door status snapshot (optionally filtered by school_id)",
+    )
+    async def get_hikvision_doors_status(
+        request: Request,
+        school_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        if school_id:
+            snap = hikvision.build_school_doors_snapshot(school_id)
+            cr2_audit.emit(
+                log_type="data_access",
+                action="query_hikvision_doors_status",
+                target=f"/v1/hikvision/doors/status?school_id={school_id}",
+                result="success",
+                request=request,
+                http_status=200,
+                message=f"Served door status for {school_id} ({snap['door_count']} doors)",
+            )
+            return snap
+
+        rows = store.list_door_latest_statuses()
+        school_ids = sorted({r["school_id"] for r in rows} | {"MOE_BOYS_SCHOOL", "MOE_GIRLS_SCHOOL"})
+        schools = [hikvision.build_school_doors_snapshot(sid) for sid in school_ids]
+        return {"count": len(schools), "schools": schools}
+
+    @app.get(
+        "/v1/hikvision/events",
+        tags=["Hikvision Access Control", "Historical Telemetry"],
+        summary="Query historical HikCentral access swipes and door alarms from Silver Data Mart",
+    )
+    async def list_hikvision_events(
+        school_id: str | None = Query(default=None),
+        door_id: str | None = Query(default=None),
+        event_category: str | None = Query(default=None),
+        simulated: bool | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=500),
+    ) -> dict[str, Any]:
+        rows = store.query_hikvision_events(
+            school_id=school_id,
+            door_id=door_id,
+            event_category=event_category,
+            simulated=simulated,
+            limit=limit,
+        )
+        return {
+            "count": len(rows),
+            "events": [
+                {
+                    **r,
+                    "happen_time": _format_utc(r["happen_time"]),
+                }
+                for r in rows
+            ],
+        }
+
+    @app.get(
+        "/v1/datamart/hikvision/{school_id}/summary",
+        tags=["Hikvision Access Control", "Gold Datamart"],
+        summary="Query Gold HikCentral access & door alarm KPI rollups from smart_building",
+    )
+    async def get_hikvision_datamart_summary(
+        school_id: str,
+        granularity: Granularity = Query(default=Granularity.HOURLY),
+        include_simulated: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        rows = store.query_hikvision_gold_rollups(
+            school_id=school_id,
+            granularity=granularity.value,
+            include_simulated=include_simulated,
+        )
+        if not rows:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No Hikvision Access Gold rollups found for school '{school_id}'.",
+            )
+        latest_bucket = _format_utc(rows[0]["time_bucket"])
+        bucket_rows = [r for r in rows if _format_utc(r["time_bucket"]) == latest_bucket]
+        return {
+            "school_id": school_id,
+            "time_bucket": latest_bucket,
+            "granularity": granularity.value,
+            "door_count": len(bucket_rows),
+            "metrics_by_door": [
+                {
+                    "door_id": str(r["door_id"]),
+                    "door_name": str(r["door_name"]),
+                    "brick_equipment_uri": r.get("brick_equipment_uri"),
+                    "total_events": int(r["total_events"]),
+                    "granted_count": int(r["granted_count"]),
+                    "denied_count": int(r["denied_count"]),
+                    "forced_open_count": int(r["forced_open_count"]),
+                    "tailgating_count": int(r["tailgating_count"]),
+                    "door_alarm_count": int(r["door_alarm_count"]),
+                    "latest_door_state": str(r["latest_door_state"]),
+                    "latest_event_type": r.get("latest_event_type"),
+                    "latest_severity": str(r["latest_severity"]),
+                }
+                for r in bucket_rows
+            ],
+        }
+
+    @app.post(
+        "/v1/hikvision/doors/{door_id}/control",
+        tags=["Hikvision Access Control"],
+        summary="Proxy remote door control command to HikCentral OpenAPI (/acs/v1/door/doControl)",
+    )
+    async def control_hikvision_door(
+        door_id: str,
+        body: HikvisionDoorControlRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        if not hikvision.client.is_configured:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="HikCentral outbound OpenAPI client is not configured (set HIKVISION_ENABLED=true & HCP credentials).",
+            )
+        index_code = door_id.replace("HIK-DOOR-", "")
+        resp = await hikvision.client.control_door(
+            [index_code],
+            control_type=body.control_type,
+            control_direction=body.control_direction,
+        )
+        cr2_audit.emit(
+            log_type="admin_change",
+            action="hikvision_door_control",
+            target=f"/v1/hikvision/doors/{door_id}/control",
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"Door {door_id} controlType={body.control_type}, direction={body.control_direction}",
+        )
+        return {"door_id": door_id, "hcp_response": resp}
+
+    @app.get(
+        "/v1/hikvision/events/{event_id}/picture",
+        tags=["Hikvision Access Control"],
+        summary="Fetch Base64 capture snapshot from HikCentral OpenAPI for an event's picUri",
+    )
+    async def get_hikvision_event_picture(
+        event_id: str,
+        domain_id: str = Query(default="0"),
+    ) -> dict[str, Any]:
+        ev = store.get_hikvision_event(event_id)
+        if not ev:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Event '{event_id}' not found.")
+        pic_uri = ev.get("pic_uri")
+        if not pic_uri:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Event '{event_id}' has no picUri.")
+        if not hikvision.client.is_configured:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="HikCentral outbound OpenAPI client is not configured.",
+            )
+        resp = await hikvision.client.fetch_event_picture(pic_uri, domain_id=domain_id)
+        return {"event_id": event_id, "pic_uri": pic_uri, "hcp_response": resp}
 
     return app
 

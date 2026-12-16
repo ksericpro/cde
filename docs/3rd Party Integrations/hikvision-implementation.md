@@ -202,44 +202,8 @@ Unlike Niagara Power Monitoring's 10-second polling/snapshot push, **HikCentral 
 * **Inbound (HCP → CDE Webhook Push):** HCP pushes real-time access swipes and door alarms (`OnEventNotify`) to a CDE webhook endpoint. CDE must return HTTP `200 OK` immediately and process asynchronously; otherwise HCP retries (caching up to 500 events for 24h).
 * **Outbound (CDE → HCP Signed REST):** CDE calls HCP's `/artemis/api/...` endpoints using **AK/SK HMAC-SHA256 signing** to register/remove webhook subscriptions, discover doors (`acsDoorList`), fetch event photos (`picUri`), backfill missed history (`/door/events`), and (if in scope) trigger remote door control (`/door/doControl`) or manage privileges.
 
-```text
-┌────────────────────────────────────────────────────────────────────────────┐
-│  HikCentral Professional (HCP) Server                                      │
-│  • Pushes OnEventNotify (card/face swipes + door alarms) -> CDE Webhook    │
-│  • Serves /artemis/api/* (AK/SK signed: subscribe, doors, history, photos) │
-└──────────────────┬───────────────────────────────────────▲─────────────────┘
-                   │ HTTPS POST (200 OK immediate)         │ Signed HTTPS POST
-                   ▼                                       │ (AK/SK HMAC-SHA256)
-┌──────────────────────────────────────────────────────────┴─────────────────┐
-│  Kong API Gateway (:8088 / https://isems-office-cde.somesolutions.xyz)     │
-│  • POST /v1/hikvision/events       (Inbound HCP webhook + token check)     │
-│  • GET  /v1/hikvision/doors/status (Digital Twin & Dashboard REST)         │
-│  • GET  /v1/hikvision/events       (Paginated access & alarm history)      │
-│  • POST /v1/hikvision/doors/{id}/control  (Optional remote door control)   │
-└────────────────────────────────────┬───────────────────────────────────────┘
-                                     ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│  cde-building-api (:8095) — Hikvision Access Adapter                       │
-│  1. Immediate 200 OK + async queue processing                              │
-│  2. Deduplicate retries using events[].eventId                             │
-│  3. Classify eventType (Access Granted/Denied, Forced Door, Tailgating...) │
-│  4. Brick Ontology lookup (brick:Access_Control_Equipment / Access_Reader) │
-│  5. Persist Medallion Data Mart:                                           │
-│     • Bronze: raw.hikvision_events + MinIO s3://lake-raw/building/hikvision│
-│     • Silver: silver.fact_hikvision_events + silver.door_latest_status     │
-│     • Gold:   smart_building.gold_hikvision_access_rollups                 │
-│  6. Live Routing (skip live alarms when isHistory=1):                      │
-│     • Redis Streams -> iMOPS (Forced Door, Tailgating, Denied bursts)      │
-│     • Mosquitto MQ -> Digital Twin (schools/{school_id}/access/#)          │
-└──────────────────┬───────────────────────────────────────┬─────────────────┘
-                   │ Tier 1: Live Push (MQTT WSS)          │ Tier 2: REST Sync
-                   ▼                                       ▼
-┌──────────────────────────────────────┐  ┌──────────────────────────────────┐
-│  cde-mosquitto (:9002 WSS / :443)    │  │  Digital Twin / Dashboard REST   │
-│  • schools/{id}/access/status (ret.) │  │  • GET /v1/hikvision/doors/status│
-│  • schools/{id}/access/{door}/events │  │  • GET /v1/hikvision/events      │
-└──────────────────────────────────────┘  └──────────────────────────────────┘
-```
+![HikCentral Access Control — CDE Brick & Digital Twin Pipeline](Hikvision%20access%20control%20digital%20twin%20pipeline.png)
+*Figure 1: End-to-end HikCentral Pro Access Control pipeline — `OnEventNotify` webhook & AK/SK OpenAPI through Kong (`:8088`) into `cde-building-api` (`:8095`), `eventId` deduplication, PII masking, `isHistory` guard, Medallion Data Mart persistence, and dual-mode Digital Twin delivery via `cde-mosquitto` WSS and REST.*
 
 ---
 
@@ -302,3 +266,247 @@ Confirm these items before starting live integration:
 | 4 | **Functional Scope (Monitor-Only vs. Active Control):** Does MoE need **monitoring only** (live door swipes/alarms, logs, photos for Data Mart & Digital Twin) or also **remote door unlock** (`/door/doControl`) and **user privilege provisioning**? | MoE Ops / Security | Determines whether write/control endpoints and RBAC safeguards are enabled. |
 | 5 | **Event Codes & Door Inventory:** Confirm the exact Section A.3 `eventTypes` list to subscribe to and which doors belong to Boys School vs. Girls School (`doorIndexCode` mapping). | HikCentral Admin / DT Team | Populates subscription list and `hikvision_moe_access.ttl` Brick mapping. |
 | 6 | **PII & Photo Policy:** Confirm whether `personCode`, `cardNo`, and face capture snapshots (`picUri`) are allowed to be displayed in the Digital Twin / dashboard or must be masked/restricted. | MoE Security / Compliance | Governs payload redaction and photo proxy access control. |
+
+---
+
+## 12. Deployment, MQ Provisioning & End-to-End Test Scripts
+
+### 12.1 Apply Changes to CDE, Data Mart, Kong & MQ
+
+#### Windows PowerShell (Local Docker)
+
+```powershell
+# 1. Update Mosquitto ACLs (adds schools/+/access/# to school-power-pub and read-only dt-power-sub)
+.\MQ\scripts\setup_building_power_acl.ps1
+
+# 2. Apply Data Mart DDL (raw.hikvision_events, silver.fact_hikvision_events, silver.door_latest_status,
+#    smart_building.gold_hikvision_access_rollups), sync hikvision_moe_access.ttl & rebuild cde-building-api
+.\building\scripts\deploy_building.ps1 -EnableMqtt
+
+# 3. Register /v1/hikvision route (+ CORS + key-auth) in Kong Gateway
+.\apigw\scripts\setup_building_power.ps1
+```
+
+#### Production Linux Server (`/opt/cde` — Fronted by Cloudflare)
+
+```bash
+cd /opt/cde
+git pull
+chmod +x MQ/scripts/*.sh building/scripts/*.sh apigw/scripts/*.sh
+
+# 1. Append schools/+/access/# ACLs (preserves existing prod MQ users)
+./MQ/scripts/setup_building_power_acl.sh \
+  school-power-pub 'PowerPub!2026' \
+  cde-building-sub 'BuildingSub!2026' \
+  'schools/+/power/#' \
+  dt-power-sub 'DtPowerSub!2026'
+
+# 2. Apply schema.sql + sync hikvision_moe_access.ttl + rebuild cde-building-api
+./building/scripts/deploy_building.sh --enable-mqtt
+
+# 3. Register /v1/hikvision route in Kong Gateway
+./apigw/scripts/setup_building_power.sh 'cde-building-power-key-2026'
+```
+
+*(Optional — enable outbound AK/SK calls to HikCentral in `building/.env` once HCP credentials are issued:)*
+```bash
+cat <<'EOF' >> building/.env
+HIKVISION_ENABLED=true
+HIKVISION_BASE_URL=https://<HCP_HOST>:<HCP_PORT>
+HIKVISION_APP_KEY=<YOUR_APP_KEY>
+HIKVISION_APP_SECRET=<YOUR_APP_SECRET>
+HIKVISION_USER_ID=admin
+HIKVISION_WEBHOOK_TOKEN=<OPTIONAL_SHARED_TOKEN>
+EOF
+```
+
+---
+
+### 12.2 Step 1 — Listen to Access Control Topics on MQ (Terminal 1)
+
+*(Visual option: Open [power_digital_twin_simulator.html](power_digital_twin_simulator.html) in Chrome/Edge — it boots via `GET /v1/hikvision/doors/status`, subscribes live to `schools/+/access/#`, and includes 1-click **Face Granted / Door Closed / Access Denied / Force Open** buttons.)*
+
+```powershell
+# Local Docker WS (:9002)
+cd C:\Projects\cde\MQ
+uv run scripts\test_pubsub.py sub --host 127.0.0.1 --port 9002 --transport websockets -u dt-power-sub -p "DtPowerSub!2026" -t "schools/+/access/#"
+
+# Production Cloudflare WSS (:443)
+uv run scripts\test_pubsub.py sub --host isems-office-cde-mq.somesolutions.xyz --transport websockets --tls -u dt-power-sub -p "DtPowerSub!2026" -t "schools/+/access/#"
+```
+
+---
+
+### 12.3 Step 2 — End-to-End Webhook, Data Mart & REST Verification (PowerShell — Terminal 2)
+
+*(Replace `http://localhost:8088` with `https://isems-office-cde.somesolutions.xyz` for Production Cloudflare.)*
+
+#### 1. Send Sample `OnEventNotify` — Face Access Granted (`196893`, Door 01)
+
+```powershell
+@'
+{
+  "method": "OnEventNotify",
+  "params": {
+    "sendTime": "2026-12-16T14:08:45+08:00",
+    "ability": "event_acs",
+    "events": [
+      {
+        "eventId": "C6E8DDF8B1184373989E5367F9BCD13B",
+        "srcIndex": "7",
+        "srcType": "door",
+        "srcName": "Door 01",
+        "eventType": 196893,
+        "status": 0,
+        "happenTime": "2026-12-16T14:08:11+08:00",
+        "data": {
+          "cardNo": "18446744073609551872",
+          "personId": "4",
+          "personCode": "1234567",
+          "personType": "0",
+          "checkInAndOutType": 0,
+          "picUri": "Vsm://PHQG#20230502#20230502_155524233.d:2686437:51142",
+          "readerIndexCode": "1",
+          "readerName": "Cardreader 01"
+        }
+      }
+    ]
+  },
+  "isHistory": 0
+}
+'@ | curl.exe -s -X POST http://localhost:8088/v1/hikvision/events -H "Content-Type: application/json" -H "X-API-Key: cde-building-power-key-2026" --data-binary "@-"
+```
+
+**Expected:** `"processed": 1`, `"door_id": "HIK-DOOR-7"`, `"card_no_masked": "****1872"`. Terminal 1 receives `schools/MOE_BOYS_SCHOOL/access/HIK-DOOR-7/events` (masked card, no raw photo) and retained `schools/MOE_BOYS_SCHOOL/access/status`.
+
+#### 2. Re-Send Exact Same Payload (Verify `eventId` Deduplication)
+
+Run Step 1 again. **Expected:** `"processed": 0, "deduplicated": 1` and **zero** duplicate MQ messages.
+
+#### 3. Trigger Critical Door Alarm — Force Accessing (`198657`)
+
+```powershell
+@'
+{
+  "method": "OnEventNotify",
+  "params": {
+    "sendTime": "2026-12-16T14:10:05+08:00",
+    "ability": "event_acs",
+    "events": [
+      {
+        "eventId": "HIK-FORCE-ALARM-0001",
+        "srcIndex": "7",
+        "srcType": "door",
+        "srcName": "Door 01",
+        "eventType": 198657,
+        "status": 0,
+        "happenTime": "2026-12-16T14:10:00+08:00",
+        "data": {
+          "readerIndexCode": "1",
+          "readerName": "Cardreader 01"
+        }
+      }
+    ]
+  },
+  "isHistory": 0
+}
+'@ | curl.exe -s -X POST http://localhost:8088/v1/hikvision/events -H "Content-Type: application/json" -H "X-API-Key: cde-building-power-key-2026" --data-binary "@-"
+```
+
+**Expected:** `"event_category": "DOOR_ALARM"`, `"door_state": "FORCED_OPEN"`, `"severity": "CRITICAL"`, instant retained MQ push.
+
+#### 3b. Clear Alarm — Door Closed (`199169` → `CLOSED` / `NORMAL`)
+
+```powershell
+@'
+{
+  "method": "OnEventNotify",
+  "params": {
+    "sendTime": "2026-12-16T14:11:00+08:00",
+    "ability": "event_acs",
+    "events": [
+      {
+        "eventId": "HIK-DOOR-CLOSED-0001",
+        "srcIndex": "7",
+        "srcType": "door",
+        "srcName": "Door 01",
+        "eventType": 199169,
+        "status": 0,
+        "happenTime": "2026-12-16T14:11:00+08:00",
+        "data": { "readerIndexCode": "1", "readerName": "Cardreader 01" }
+      }
+    ]
+  },
+  "isHistory": 0
+}
+'@ | curl.exe -s -X POST http://localhost:8088/v1/hikvision/events -H "Content-Type: application/json" -H "X-API-Key: cde-building-power-key-2026" --data-binary "@-"
+```
+
+*(Note: Change `eventId` whenever re-running any webhook command above, otherwise CDE deduplicates the repeat.)*
+
+#### 4. Send Historical Replay (`"isHistory": 1` — Verify Live Alert Suppression)
+
+```powershell
+@'
+{
+  "method": "OnEventNotify",
+  "params": {
+    "sendTime": "2026-12-16T14:12:00+08:00",
+    "ability": "event_acs",
+    "events": [
+      {
+        "eventId": "HIK-HIST-REPLAY-0001",
+        "srcIndex": "7",
+        "srcType": "door",
+        "srcName": "Door 01",
+        "eventType": 80121,
+        "status": 0,
+        "happenTime": "2026-12-16T14:05:00+08:00",
+        "data": { "readerName": "Cardreader 01" }
+      }
+    ]
+  },
+  "isHistory": 1
+}
+'@ | curl.exe -s -X POST http://localhost:8088/v1/hikvision/events -H "Content-Type: application/json" -H "X-API-Key: cde-building-power-key-2026" --data-binary "@-"
+```
+
+**Expected:** `"processed": 1, "is_history": true`, `"mqtt_published_topics": []` (persisted to Data Mart without triggering live MQ popups).
+
+#### 5. Query Digital Twin REST APIs, Gold Data Mart & Cross-Vertical KG
+
+```powershell
+# Digital Twin latest door status snapshot
+curl.exe -s "http://localhost:8088/v1/hikvision/doors/status?school_id=MOE_BOYS_SCHOOL" -H "X-API-Key: cde-building-power-key-2026"
+
+# Historical access & door alarm events (Silver)
+curl.exe -s "http://localhost:8088/v1/hikvision/events?school_id=MOE_BOYS_SCHOOL&limit=20" -H "X-API-Key: cde-building-power-key-2026"
+
+# Gold Data Mart hourly access KPIs
+curl.exe -s "http://localhost:8088/v1/datamart/hikvision/MOE_BOYS_SCHOOL/summary?granularity=HOURLY" -H "X-API-Key: cde-building-power-key-2026"
+
+# Cross-vertical KG impact: Main UPS -> Door 01 -> Cardreader 01
+curl.exe -s "http://localhost:8088/v1/kg/assets/urn:brick:site:MOE_BOYS_SCHOOL:equip:Main_UPS/impact" -H "X-API-Key: cde-building-power-key-2026"
+```
+
+#### 6. Verify PostgreSQL Data Mart Tables Directly
+
+```powershell
+docker exec -i cde-datamart-db psql -U cdeadmin -d cde_datamart -c "
+SELECT school_id, door_id, door_name, door_state, last_event_name, severity, last_event_time
+FROM silver.door_latest_status
+ORDER BY school_id, door_id;
+
+SELECT school_id, door_id, total_events, granted_count, denied_count, forced_open_count, tailgating_count, latest_door_state
+FROM smart_building.gold_hikvision_access_rollups
+WHERE granularity = 'HOURLY'
+ORDER BY time_bucket DESC;
+"
+```
+
+#### 7. Automated Brick SHACL & Pytest Verification
+
+```powershell
+uv run --project building python building/scripts/validate_brick.py building/ontology/hikvision_moe_access.ttl
+uv run --project building pytest building/tests/test_hikvision.py -v
+```

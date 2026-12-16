@@ -531,3 +531,124 @@ CREATE TABLE IF NOT EXISTS smart_building.gold_sicc_va_rollups (
 
 CREATE INDEX IF NOT EXISTS idx_gold_sicc_va_summary
     ON smart_building.gold_sicc_va_rollups (site_code, granularity, time_bucket DESC);
+
+-- =============================================================================
+-- 9. HIKCENTRAL PRO (HIKVISION) ACCESS CONTROL — RAW, SILVER & GOLD
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS raw.hikvision_events (
+    raw_id            BIGSERIAL    PRIMARY KEY,
+    event_id          VARCHAR(128) NOT NULL UNIQUE,
+    method            VARCHAR(64)  NOT NULL DEFAULT 'OnEventNotify',
+    ability           VARCHAR(64)  NOT NULL DEFAULT 'event_acs',
+    src_index         VARCHAR(64),
+    src_type          VARCHAR(64),
+    src_name          VARCHAR(160),
+    event_type        INTEGER      NOT NULL,
+    is_history        BOOLEAN      NOT NULL DEFAULT FALSE,
+    is_simulated      BOOLEAN      NOT NULL DEFAULT FALSE,
+    send_time         TIMESTAMPTZ,
+    happen_time       TIMESTAMPTZ  NOT NULL,
+    received_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    s3_object_key     TEXT,
+    raw_payload       JSONB        NOT NULL,
+    is_quarantined    BOOLEAN      NOT NULL DEFAULT FALSE,
+    quarantine_reason TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_raw_hikvision_events_received
+    ON raw.hikvision_events (received_at DESC);
+
+CREATE TABLE IF NOT EXISTS silver.fact_hikvision_events (
+    event_pk              BIGSERIAL    PRIMARY KEY,
+    event_id              VARCHAR(128) NOT NULL UNIQUE,
+    school_id             VARCHAR(64)  NOT NULL,
+    door_id               VARCHAR(128) NOT NULL,
+    door_name             VARCHAR(160) NOT NULL,
+    reader_index          VARCHAR(64),
+    reader_name           VARCHAR(160),
+    event_type            INTEGER      NOT NULL,
+    event_name            VARCHAR(128) NOT NULL,
+    event_category        VARCHAR(32)  NOT NULL,
+    severity              VARCHAR(16)  NOT NULL DEFAULT 'INFO',
+    door_state            VARCHAR(32)  NOT NULL DEFAULT 'NORMAL',
+    person_id             VARCHAR(64),
+    person_code           VARCHAR(64),
+    person_type           VARCHAR(16),
+    card_no_masked        VARCHAR(32),
+    check_in_out_type     INTEGER,
+    pic_uri               TEXT,
+    is_history            BOOLEAN      NOT NULL DEFAULT FALSE,
+    is_simulated          BOOLEAN      NOT NULL DEFAULT FALSE,
+    happen_time           TIMESTAMPTZ  NOT NULL,
+    received_at           TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    building_id           VARCHAR(128),
+    building_name         VARCHAR(160),
+    level                 VARCHAR(32),
+    room_name             VARCHAR(160),
+    brick_building_uri    TEXT,
+    brick_room_uri        TEXT,
+    brick_equipment_uri   TEXT,
+    brick_equipment_class VARCHAR(128),
+    brick_point_uri       TEXT,
+    brick_point_class     VARCHAR(128),
+    subsystem             VARCHAR(64)  NOT NULL DEFAULT 'hikvision_access'
+);
+
+CREATE INDEX IF NOT EXISTS idx_silver_hikvision_events_school_time
+    ON silver.fact_hikvision_events (school_id, happen_time DESC);
+
+CREATE INDEX IF NOT EXISTS idx_silver_hikvision_events_door_time
+    ON silver.fact_hikvision_events (door_id, happen_time DESC);
+
+CREATE TABLE IF NOT EXISTS silver.door_latest_status (
+    door_id               VARCHAR(128) PRIMARY KEY,
+    school_id             VARCHAR(64)  NOT NULL,
+    door_name             VARCHAR(160) NOT NULL,
+    last_event_id         VARCHAR(128) NOT NULL,
+    last_event_type       INTEGER      NOT NULL,
+    last_event_name       VARCHAR(128) NOT NULL,
+    event_category        VARCHAR(32)  NOT NULL,
+    door_state            VARCHAR(32)  NOT NULL,
+    severity              VARCHAR(16)  NOT NULL DEFAULT 'INFO',
+    last_person_code      VARCHAR(64),
+    last_reader_name      VARCHAR(160),
+    is_simulated          BOOLEAN      NOT NULL DEFAULT FALSE,
+    last_event_time       TIMESTAMPTZ  NOT NULL,
+    updated_at            TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    building_id           VARCHAR(128),
+    building_name         VARCHAR(160),
+    level                 VARCHAR(32),
+    room_name             VARCHAR(160),
+    brick_building_uri    TEXT,
+    brick_room_uri        TEXT,
+    brick_equipment_uri   TEXT,
+    brick_equipment_class VARCHAR(128)
+);
+
+CREATE INDEX IF NOT EXISTS idx_silver_door_latest_school
+    ON silver.door_latest_status (school_id, door_id);
+
+CREATE TABLE IF NOT EXISTS smart_building.gold_hikvision_access_rollups (
+    school_id          VARCHAR(64)  NOT NULL,
+    door_id            VARCHAR(128) NOT NULL,
+    door_name          VARCHAR(160) NOT NULL,
+    brick_equipment_uri TEXT,
+    time_bucket        TIMESTAMPTZ  NOT NULL,
+    granularity        VARCHAR(16)  NOT NULL CHECK (granularity IN ('HOURLY', 'DAILY')),
+    is_simulated       BOOLEAN      NOT NULL DEFAULT FALSE,
+    total_events       INTEGER      NOT NULL DEFAULT 0,
+    granted_count      INTEGER      NOT NULL DEFAULT 0,
+    denied_count       INTEGER      NOT NULL DEFAULT 0,
+    forced_open_count  INTEGER      NOT NULL DEFAULT 0,
+    tailgating_count   INTEGER      NOT NULL DEFAULT 0,
+    door_alarm_count   INTEGER      NOT NULL DEFAULT 0,
+    latest_door_state  VARCHAR(32)  NOT NULL DEFAULT 'NORMAL',
+    latest_event_type  INTEGER,
+    latest_severity    VARCHAR(16)  NOT NULL DEFAULT 'INFO',
+    computed_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (school_id, door_id, time_bucket, granularity, is_simulated)
+);
+
+CREATE INDEX IF NOT EXISTS idx_gold_hikvision_summary
+    ON smart_building.gold_hikvision_access_rollups (school_id, granularity, is_simulated, time_bucket DESC);

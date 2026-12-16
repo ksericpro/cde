@@ -179,3 +179,34 @@ class NiagaraIngestResponse(BaseModel):
     received_at: str
     is_simulated: bool = False
     schools: list[NiagaraIngestSchoolResult]
+
+
+class HikvisionDoorControlRequest(BaseModel):
+    control_type: int = Field(..., ge=0, le=3, description="0=remain open, 1=close, 2=open, 3=remain closed")
+    control_direction: int = Field(default=0, ge=0, le=1, description="0=entry, 1=exit")
+
+
+class HikvisionEventResult(BaseModel):
+    event_id: str
+    status: Literal["accepted", "duplicate"]
+    school_id: str
+    door_id: str
+    door_name: str
+    event_type: int
+    event_name: str
+    event_category: str
+    door_state: str
+    severity: str
+    is_history: bool = False
+    card_no_masked: str | None = None
+    mqtt_published_topics: list[str] = Field(default_factory=list)
+
+
+class HikvisionWebhookResponse(BaseModel):
+    status: Literal["accepted"] = "accepted"
+    received_at: str
+    processed: int
+    deduplicated: int
+    is_history: bool = False
+    is_simulated: bool = False
+    events: list[HikvisionEventResult]

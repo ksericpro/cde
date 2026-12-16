@@ -60,6 +60,16 @@ class Settings(BaseSettings):
     niagara_watchdog_interval_seconds: int = 15
     niagara_watchdog_enabled: bool = False
 
+    # HikCentral Pro (Hikvision) OpenAPI V3.1.1 integration (outbound AK/SK optional; inbound webhook always active)
+    hikvision_enabled: bool = False
+    hikvision_base_url: str = ""
+    hikvision_app_key: str = ""
+    hikvision_app_secret: str = ""
+    hikvision_user_id: str = "admin"
+    hikvision_webhook_token: str = ""
+    hikvision_verify_ssl: bool = False
+    hikvision_default_school_id: str = "MOE_BOYS_SCHOOL"
+
     # Ontology & Startup Sync (directory loads all site .ttl files, e.g. SCH042 + Optergy BACnet)
     ontology_ttl_path: str = str(BASE_DIR / "ontology")
     ontology_version: str = "1.4.0"
