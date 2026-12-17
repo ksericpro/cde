@@ -1,0 +1,358 @@
+# Monitoring CDE Kong API Gateway, Power & Access Alarms in ELK & CR2 SIEM
+
+This runbook covers how API traffic through **Kong API Gateway** (Power Monitoring & HikCentral Access Control) and structured audit events from **`cde-building-api`** flow into **ELK (Elasticsearch / Logstash / Kibana)** and **CR2 SIEM**, how to deploy and verify ELK on Linux, how to search logs in Kibana (`http://127.0.0.1:5601`), and how to inspect alarms directly without ELK.
+
+---
+
+## 1. End-to-End Log & Audit Flow (Kong + Building API -> ELK -> CR2 SIEM)
+
+Every call to the Power Monitoring or HikCentral Access APIs through Kong is logged through **two primary paths** (plus Docker container stdout):
+
+| Path | Source -> Logstash Port | Elasticsearch Index (Kibana) | CR2 SIEM Pipeline (`cr2-siem`) |
+| :--- | :--- | :--- | :--- |
+| **A. Kong Gateway** | Global `tcp-log` plugin -> `cde-logstash:5000` | `cde-kong-logs-YYYY.MM.DD` | Normalized by `elk/logstash/pipeline/cr2_siem_filter.rb`: `component: "api-gateway"`, `user: "cde-building-power-client"`, `source_ip`, clean `target` URI (query stripped), `log_type: "api_call"` (or `"error"` on `401/403/429/5xx`). `X-API-Key` & tokens are redacted. |
+| **B. Building API Direct Audit** | `CR2AuditEmitter` -> `cde-logstash:5001` (`CR2_AUDIT_ENABLED=true`) | `cde-cr2-audit-YYYY.MM.DD` | Emitted directly by `building/src/api.py`:<br>• `GET /v1/schools/.../power-status` & `/v1/hikvision/doors/status` -> `log_type: "data_access"`<br>• `POST /v1/niagara/power-status` & `/v1/hikvision/events` -> `log_type: "api_call"`, `"alert_sent"` (on `WARNING`/`CRITICAL` live alerts), or `"error"` (`401`/`422`) |
+| **C. Container Logs** | Filebeat -> `cde-logstash:5044` | `cde-system-logs-YYYY.MM.DD` | Error, auth, alert, and admin lines from `cde-building-api` stdout/stderr are forwarded to CR2. |
+
+In `elk/logstash/pipeline/logstash.conf`, every event is indexed into local Elasticsearch **and** forked asynchronously to the disk-backed `cr2-siem` pipeline (`elk/logstash/config/pipelines.yml`), so CR2 outages never block local ELK logging.
+
+---
+
+## 2. Deploying & Wiring ELK on the Server (Linux)
+
+> **Resource Note:** ELK requires roughly **2–2.5 GB of free RAM** (`cde-elasticsearch` 1 GB heap, `cde-logstash` 512 MB heap, `cde-kibana` ~500 MB). Check available memory with `free -h` before starting.
+
+### Step 1: Prepare Linux Kernel & `elk/.env`
+
+```bash
+cd /path/to/cde
+
+# Elasticsearch on Linux requires vm.max_map_count >= 262144
+sudo sysctl -w vm.max_map_count=262144
+
+# Ensure Logstash (UID 1000) can write to the CR2 staging folder
+mkdir -p elk/logstash/cr2-staging
+chmod 777 elk/logstash/cr2-staging
+
+# Create elk/.env if not present (defaults to local CR2 staging mode first)
+cp -n elk/.env.example elk/.env
+```
+
+*(To make `vm.max_map_count` persist across reboots, add `vm.max_map_count=262144` to `/etc/sysctl.conf`.)*
+
+### Step 2: Start the ELK Stack
+
+```bash
+docker compose -f elk/docker-compose.yml up -d
+```
+
+Wait ~30–60 seconds, then verify Elasticsearch and containers are healthy:
+
+```bash
+docker ps --filter name=cde-
+curl -s http://127.0.0.1:9200/_cluster/health
+```
+
+### Step 3: Enable Kong Global `tcp-log` Plugin -> Logstash
+
+```bash
+chmod +x elk/scripts/enable_kong_logstash.sh
+./elk/scripts/enable_kong_logstash.sh http://127.0.0.1:8001 cde-logstash 5000
+```
+
+*(No restart is required for `cde-building-api` — it already has `CR2_AUDIT_ENABLED=true` pointing to `cde-logstash:5001` and begins shipping as soon as `cde-logstash` comes online.)*
+
+### Step 4: Trigger a Test Power API Call & Verify Indices
+
+```bash
+# Trigger a Power Status read through Kong
+curl -s http://127.0.0.1:8088/v1/schools/power-status \
+  -H "X-API-Key: cde-building-power-key-2026" | head -c 200; echo ""
+
+# Confirm indices exist (cde-kong-logs-* and cde-cr2-audit-*)
+curl -s "http://127.0.0.1:9200/_cat/indices/cde-*?v"
+```
+
+### Step 5: Create the `CDE Unified Logs` (`cde-*`) Data View in Kibana (One-Time)
+
+```bash
+curl -s -X POST "http://127.0.0.1:5601/api/data_views/data_view" \
+  -H "kbn-xsrf: true" \
+  -H "Content-Type: application/json" \
+  -d '{"data_view":{"title":"cde-*","name":"CDE Unified Logs","timeFieldName":"@timestamp"}}'
+```
+
+---
+
+## 3. Monitoring API Traffic & Alarms in Kibana (`http://127.0.0.1:5601`)
+
+### Direct Kibana URLs
+
+| View | URL |
+| :--- | :--- |
+| **Kibana Home** | `http://127.0.0.1:5601` |
+| **Discover (Live Log Search)** | `http://127.0.0.1:5601/app/discover` |
+| **CDE Platform Overview Dashboard** | `http://127.0.0.1:5601/app/dashboards#/view/cde-platform-overview` |
+
+### Verified Kibana Discover Capture
+
+![Monitoring Kong API Gateway Power API Calls in Kibana Discover](monitor%20api%20gw%20in%20elk.png)
+
+*Example above: Kibana Discover at `http://127.0.0.1:5601/app/discover` using the **`CDE Unified Logs`** (`cde-*`) Data View and KQL filter `service.name: "cde-building-power-service" or target: (*niagara* or *power-status*)`, showing a live `kong-gateway` request from consumer `cde-building-power-client` with Kong (`1 ms`) and upstream proxy (`285 ms`) latency.*
+
+### Ready-to-Use KQL Queries (Discover Search Bar)
+
+1. Open **☰ Menu -> Analytics -> Discover** (`http://127.0.0.1:5601/app/discover`).
+2. Select **`CDE Unified Logs`** (`cde-*`) in the top-left Data View dropdown and pick your time range (e.g., **Last 15 minutes** or **Today**).
+3. Paste any of the queries below:
+
+* **All Power Monitoring traffic (Kong + CR2 Direct Audit):**
+  ```kql
+  service.name: "cde-building-power-service" or target: (*niagara* or *power-status*)
+  ```
+* **Kong Gateway Power calls only (`cde-kong-logs-*`):**
+  ```kql
+  log_source: "kong-gateway" and (request.uri: *niagara* or request.uri: *power-status*)
+  ```
+* **Direct CR2 Audit events from Building API (`cde-cr2-audit-*`):**
+  ```kql
+  log_source: "cde-cr2-direct" and (target: *niagara* or target: *power-status*)
+  ```
+* **All HikCentral (Hikvision) Access Control calls:**
+  ```kql
+  request.uri: *hikvision* or target: *hikvision*
+  ```
+* **Failed calls & Auth/WAF rejections (`401`, `403`, `422`, `429`, `5xx`):**
+  ```kql
+  (service.name: "cde-building-power-service" and response.status >= 400) or (log_source: "cde-cr2-direct" and result: "failure")
+  ```
+* **Live Power / Fire / Door Alarms (`alert_sent`):**
+  ```kql
+  log_source: "cde-cr2-direct" and log_type: "alert_sent"
+  ```
+
+### Recommended Columns to Pin in Discover
+
+Click **`+`** next to these fields in the left sidebar of Discover for a clean table view:
+
+* **Kong Gateway logs:** `log_source`, `request.method`, `request.uri`, `response.status`, `consumer.username`, `client_ip`, `latencies.request`
+* **CR2 Direct Audit logs:** `component`, `log_type`, `action`, `target`, `user`, `source_ip`, `result`, `http_status`, `message`
+
+*(Click the `>` expand arrow on the left of any row -> **JSON** tab to inspect the full log document.)*
+
+---
+
+## 4. Verifying & Enabling Live CR2 SIEM Shipping
+
+### Mode A: Local Staging / Dry-Run (Default)
+
+When `elk/.env` has `CR2_SIEM_PIPELINE=cr2_siem_staging.conf`, Logstash writes strict 9-field CR2 JSON lines locally without requiring firewall port `9093`:
+
+```bash
+tail -n 20 elk/logstash/cr2-staging/cr2_events.jsonl
+```
+
+### Mode B: Live CR2 SIEM Kafka Shipping (`demo-siem.solution-ai.xyz:9093`)
+
+> **Important Notes:**
+> - The CR2 UI displays its AWS internal VPC IP (`172.31.40.5:9093`), but from the CDE server always use the public hostname **`demo-siem.solution-ai.xyz:9093`** (`54.255.55.41:9093`) so traffic routes externally and matches the TLS CA cert.
+> - Because `*.pem` is ignored in `.gitignore`, `connectors/cr2-ca.pem` is **not** pulled automatically by `git pull`. If it is missing when Docker Compose starts, Docker auto-creates an empty **directory** at `connectors/cr2-ca.pem`, which causes Logstash Kafka `SASL_SSL` startup to fail.
+
+1. **Copy the production env file into `elk/.env`:**
+   ```bash
+   cp elk/.env.isems-cde elk/.env
+   ```
+   *(Or edit `elk/.env` manually with `CR2_SIEM_PIPELINE=cr2_siem_kafka.conf`, `CR2_KAFKA_BOOTSTRAP=demo-siem.solution-ai.xyz:9093`, `CR2_KAFKA_TOPIC=cr2.in.cde-kafka`, `CR2_KAFKA_USERNAME=pub.cde-kafka`, and `CR2_KAFKA_PASSWORD`.)*
+
+2. **Ensure `connectors/cr2-ca.pem` exists as a file (not an empty directory):**
+   ```bash
+   ls -la connectors/cr2-ca.pem
+   ```
+   If missing or shown as a directory (`drwxr-xr-x`), replace it with the public CR2 CA certificate:
+   ```bash
+   rmdir connectors/cr2-ca.pem 2>/dev/null || true
+   cat <<'EOF' > connectors/cr2-ca.pem
+   -----BEGIN CERTIFICATE-----
+   MIIBzzCCAXSgAwIBAgIUG5FWbrZOijCXdMz/nIRLtuSNzOkwCgYIKoZIzj0EAwIw
+   MzEWMBQGA1UECgwNQ1IyIFNJRU0gZGVtbzEZMBcGA1UEAwwQQ1IyIFNJRU0gZGVt
+   byBDQTAeFw0yNjEyMDcxMDE0MzBaFw0zNjEyMDQxMDE0MzBaMDMxFjAUBgNVBAoM
+   DUNSMiBTSUVNIGRlbW8xGTAXBgNVBAMMEENSMiBTSUVNIGRlbW8gQ0EwWTATBgcq
+   hkjOPQIBBggqhkjOPQMBBwNCAAR7U0IUQkWWcMERFtVAbNsppoYIPhKQL0qwzrGo
+   zy7vFYidjk4pHQdcjZHnJA+AgbUO3zJyhTh2wTshBO7VIeoeo2YwZDAdBgNVHQ4E
+   FgQUVL2dwvvBFRN2MCkiSYufGsI9gGwwHwYDVR0jBBgwFoAUVL2dwvvBFRN2MCki
+   SYufGsI9gGwwEgYDVR0TAQH/BAgwBgEB/wIBADAOBgNVHQ8BAf8EBAMCAQYwCgYI
+   KoZIzj0EAwIDSQAwRgIhAMHKViBMxFIwskw4KWNGUVRuydMFzo/JnH6pDvOJs1Kb
+   AiEAi4/7W/C72Lshbls9SvxvxmP7JBjk13piNocfeEcq0aE=
+   -----END CERTIFICATE-----
+   EOF
+   chmod 644 connectors/cr2-ca.pem
+   ```
+
+3. **Recreate `cde-logstash` from inside `elk/` (or with `--env-file elk/.env`)** so Compose loads `elk/.env` and mounts `cr2_siem_kafka.conf`:
+   ```bash
+   cd elk && docker compose up -d --force-recreate logstash
+   ```
+
+4. **Verify `"name":"kafka"` is active (not `"name":"file"`) after ~25 seconds:**
+   ```bash
+   # Check Logstash startup & Kafka connection logs
+   docker logs --tail 40 cde-logstash | grep -iE "successfully started|kafka|error|warn"
+
+   # Trigger a test Power API call through Kong
+   curl -s http://127.0.0.1:8088/v1/schools/power-status -H "X-API-Key: cde-building-power-key-2026" > /dev/null
+
+   # Confirm output plugin is "kafka" and events.out increments
+   curl -s http://127.0.0.1:9600/_node/stats/pipelines/cr2-siem | grep -o '"outputs":\[.*'
+   ```
+
+### CR2 SIEM Web Portal (Verify Received Events)
+
+> **Internal Reference:** Keep CR2 portal credentials restricted to the CDE Ops team.
+
+| Item | Value |
+| :--- | :--- |
+| **CR2 SIEM Dashboard URL** | `https://demo-siem.solution-ai.xyz/` |
+| **Username** | `eric` |
+| **Password** | `Kspro123CR288` |
+| **Kafka Ingest Endpoint** | `demo-siem.solution-ai.xyz:9093` (topic: `cr2.in.cde-kafka`, user: `pub.cde-kafka`) |
+
+### Troubleshooting: `Disconnecting from node 1 due to socket connection setup timeout`
+
+If `cde-logstash` logs show:
+
+```text
+Successfully logged in.
+Cluster ID: TVyxu19Gu9cJdHnXU6NB0Q
+Disconnecting from node 1 due to socket connection setup timeout.
+```
+
+* **What it means:** CDE TLS (`cr2-ca.pem`) and SCRAM-SHA-512 auth succeeded against `demo-siem.solution-ai.xyz:9093`, **but CR2's Kafka broker advertised its AWS private VPC IP (`172.31.40.5:9093`) for `node 1`**, which is unreachable over the public internet.
+* **Fix (CR2 side):** Ask the CR2 team to set their external Kafka broker listener's `advertised.listeners` to `SASL_SSL://demo-siem.solution-ai.xyz:9093` (or `54.255.55.41:9093`). Once updated, Logstash's disk-backed `cr2-siem` queue (`512 MB`) automatically drains without any CDE restart.
+* **Debug proof command:** `cd connectors && uv run python send_cr2_log.py --test --debug`
+
+---
+
+## 5. Checking Kong Logs & Alarms Directly (Without ELK)
+
+If ELK is stopped or you want to inspect raw logs/alarms directly on the host:
+
+### 5.1 Kong Gateway Container Access Logs
+
+```bash
+# Last 500 lines filtered for Power & Hikvision endpoints
+docker logs --tail 500 kong-gateway 2>&1 | grep -E "niagara|power-status|power-events|hikvision"
+
+# Stream live in real time
+docker logs -f kong-gateway 2>&1 | grep --line-buffered -E "niagara|power-status|power-events|hikvision"
+
+# Failed requests only (4xx / 5xx)
+docker logs --tail 500 kong-gateway 2>&1 | grep -E "niagara|power-status|hikvision" | grep -E " (4[0-9]{2}|5[0-9]{2}) "
+```
+
+*(Kong stdout shows client IP, timestamp, HTTP method, URI, and status code — not the JSON alarm payload body.)*
+
+### 5.2 Building API Container Logs
+
+```bash
+docker logs --tail 200 cde-building-api 2>&1
+```
+
+### 5.3 Actual Recorded Alarms (REST API or PostgreSQL Data Mart)
+
+**Via CDE REST API:**
+
+```bash
+# Latest 20 Power / Fire COV events
+curl -s "http://127.0.0.1:8088/v1/power-events?limit=20" \
+  -H "X-API-Key: cde-building-power-key-2026"
+
+# Latest 20 Hikvision access / door alarm events
+curl -s "http://127.0.0.1:8088/v1/hikvision/events?limit=20" \
+  -H "X-API-Key: cde-building-power-key-2026"
+```
+
+**Directly in PostgreSQL (`cde-datamart-db`):**
+
+```bash
+# Last 20 Power / Fire alarms & COV state changes
+docker exec -i cde-datamart-db psql -U cdeadmin -d cde_datamart -c "
+SELECT event_time, school_id, sensor_id, power_status, alert_type, severity, vendor_raw_value, is_simulated
+FROM silver.fact_power_events
+ORDER BY event_time DESC
+LIMIT 20;
+"
+
+# Last 20 Hikvision Door alarms & access events
+docker exec -i cde-datamart-db psql -U cdeadmin -d cde_datamart -c "
+SELECT happen_time, school_id, door_id, door_name, event_name, door_state, severity, is_history, is_simulated
+FROM silver.fact_hikvision_events
+ORDER BY happen_time DESC
+LIMIT 20;
+"
+```
+
+---
+
+## 6. Verifying Live Delivery on Production MQ from Your Laptop (Cloudflare WSS)
+
+To verify end-to-end from your laptop that Kong + `cde-building-api` are publishing live events and retained snapshots to **Production Mosquitto MQ** (`wss://isems-office-cde-mq.somesolutions.xyz:443`), subscribe using the read-only Digital Twin account (`dt-power-sub`):
+
+### 6.1 Listen to Power Monitoring Topics (`schools/+/power/#`)
+
+```powershell
+cd C:\Projects\cde\MQ
+uv run scripts\test_pubsub.py sub --host isems-office-cde-mq.somesolutions.xyz --transport websockets --tls -u dt-power-sub -p "DtPowerSub!2026" -t "schools/+/power/#"
+```
+
+### 6.2 Listen to HikCentral Access Control Topics (`schools/+/access/#`)
+
+*(Run in a second terminal if you want to monitor both verticals simultaneously.)*
+
+```powershell
+cd C:\Projects\cde\MQ
+uv run scripts\test_pubsub.py sub --host isems-office-cde-mq.somesolutions.xyz --transport websockets --tls -u dt-power-sub -p "DtPowerSub!2026" -t "schools/+/access/#"
+```
+
+### 6.3 Send Test Events Through Production Kong from Your Laptop
+
+In a separate PowerShell terminal, trigger a test Power or Access event through **Production Kong** (`https://isems-office-cde.somesolutions.xyz`) and watch it appear live in both your MQ listener above and Kibana Discover:
+
+**Power Monitoring — Fault (`CRITICAL`: SCECO L1 Fail + Fire Alarm, Boys School):**
+
+```powershell
+'{"Boys_School":{"System Status":{"Main_SCECO_Input_L1":"Phase Failure","Main_SCECO_Input_L2":"Phase Available","Main_SCECO_Input_L3":"Phase Available","UPS_Output_L1":"Phase Available","UPS_Output_L2":"Phase Available","UPS_Output_L3":"Phase Available","Fire_Alarm_Status":"Alarm","Fire_Alarm_Panel_Power_Status":"Power Available"}}}' | curl.exe -s -X POST https://isems-office-cde.somesolutions.xyz/v1/niagara/power-status -H "Content-Type: application/json" -H "X-API-Key: cde-building-power-key-2026" --data-binary "@-"
+```
+
+**Power Monitoring — Recovery (`NORMAL` / `MAINS`, Boys School):**
+
+```powershell
+'{"Boys_School":{"System Status":{"Main_SCECO_Input_L1":"Phase Available","Main_SCECO_Input_L2":"Phase Available","Main_SCECO_Input_L3":"Phase Available","UPS_Output_L1":"Phase Available","UPS_Output_L2":"Phase Available","UPS_Output_L3":"Phase Available","Fire_Alarm_Status":"Normal","Fire_Alarm_Panel_Power_Status":"Power Available"}}}' | curl.exe -s -X POST https://isems-office-cde.somesolutions.xyz/v1/niagara/power-status -H "Content-Type: application/json" -H "X-API-Key: cde-building-power-key-2026" --data-binary "@-"
+```
+
+**HikCentral Access Control — Force Open Alarm (`198657` `CRITICAL`, Boys School Door 01):**
+
+```powershell
+$ts=(Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"); $id=Get-Date -Format "yyyyMMddHHmmssfff"
+@"
+{"method":"OnEventNotify","params":{"sendTime":"$ts","ability":"event_acs","events":[{"eventId":"BOYS-FORCE-$id","srcIndex":"7","srcType":"door","srcName":"Door 01","eventType":198657,"status":0,"happenTime":"$ts","data":{"readerIndexCode":"1","readerName":"Cardreader 01"}}]},"isHistory":0}
+"@ | curl.exe -s -X POST https://isems-office-cde.somesolutions.xyz/v1/hikvision/events/MOE_BOYS_SCHOOL -H "Content-Type: application/json" -H "X-API-Key: cde-building-power-key-2026" --data-binary "@-"
+```
+
+*(For the full automated reset/fault/restore script, run `.\building\scripts\demo_power_and_access.ps1`, or see [`docs/3rd Party Integrations/testing-and-reset-scripts.md`](3rd%20Party%20Integrations/testing-and-reset-scripts.md) for Girls School & reset payloads.)*
+
+### 6.4 What to Expect
+
+* **Immediately upon connecting:** the broker replays the latest **retained** snapshot(s) on `schools/{school_id}/power/status` (or `schools/{school_id}/access/status`), confirming MQ connectivity and current state.
+* **When a new alarm / state change hits Kong:**
+  * **Power Monitoring:** prints granular CloudEvent(s) on `schools/{school_id}/power/{sensor_id}/events` plus an updated snapshot on `schools/{school_id}/power/status`. *(Routine 10-second Niagara heartbeats with no state change are filtered by COV deduplication and do not spam `.../events`.)*
+  * **HikCentral Access (`isHistory: 0`):** prints live PII-masked events on `schools/{school_id}/access/{door_id}/events` plus the updated retained `schools/{school_id}/access/status`. *(Cached replays with `isHistory: 1` are stored in the Data Mart only and suppressed from MQ.)*
+* **Visual Browser Alternative:** Open [`docs/3rd Party Integrations/power_digital_twin_simulator.html`](3rd%20Party%20Integrations/power_digital_twin_simulator.html) with the **Production Cloudflare** preset to watch both Power and Access MQ streams live in the UI.
+
+---
+
+## Related Documentation
+
+* [ELK Stack Runbook](../elk/readme.md)
+* [CR2 SIEM Kafka Connector & Cutover Guide](../connectors/readme.md)
+* [Production CDE & MQ URLs Quick Reference](3rd%20Party%20Integrations/urls.md)
+* [Power & Access Testing & Reset Scripts](3rd%20Party%20Integrations/testing-and-reset-scripts.md)

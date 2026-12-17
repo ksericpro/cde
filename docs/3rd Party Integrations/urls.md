@@ -69,7 +69,20 @@
 
 ---
 
-## 3. Quick Verification Commands (PowerShell)
+## 3. ELK Stack & CR2 SIEM *(Internal Ops)*
+
+| Item | Value |
+| :--- | :--- |
+| **Kibana UI *(Local / Host)*** | `http://127.0.0.1:5601/app/discover` *(Data View: `CDE Unified Logs` / `cde-*`)* |
+| **CR2 SIEM Portal (HTTPS)** | `https://demo-siem.solution-ai.xyz/` |
+| **CR2 SIEM Login** | `eric` / `Kspro123CR288` |
+| **CR2 Kafka Ingest** | `demo-siem.solution-ai.xyz:9093` *(topic: `cr2.in.cde-kafka`, user: `pub.cde-kafka`, SASL_SSL / SCRAM-SHA-512)* |
+
+*(See **[monitor-api-gw-elk-cr2.md](../monitor-api-gw-elk-cr2.md)** for ELK deployment, Kibana KQL filters, and CR2 cutover steps.)*
+
+---
+
+## 4. Quick Verification Commands (PowerShell)
 
 ```powershell
 # 1. Test CDE REST API over Cloudflare
