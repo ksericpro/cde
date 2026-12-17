@@ -135,10 +135,43 @@ curl -s -X POST "http://127.0.0.1:5601/api/data_views/data_view" \
 
 Click **`+`** next to these fields in the left sidebar of Discover for a clean table view:
 
-* **Kong Gateway logs:** `log_source`, `request.method`, `request.uri`, `response.status`, `consumer.username`, `client_ip`, `latencies.request`
+* **Kong Gateway logs:** `log_source`, `request.method`, `request.uri`, `response.status`, `request.headers.host`, `consumer.username`, `client_ip`, `latencies.request`
 * **CR2 Direct Audit logs:** `component`, `log_type`, `action`, `target`, `user`, `source_ip`, `result`, `http_status`, `message`
 
-*(Click the `>` expand arrow on the left of any row -> **JSON** tab to inspect the full log document.)*
+*(Click the `>` / `⇄` expand arrow on the left of any row -> **JSON** tab to inspect the full log document.)*
+
+### Live Monitoring of Any Incoming Request (External Client Onboarding)
+
+When onboarding a 3rd-party client (Niagara / HikCentral), a wrong URL path (`404 no Route matched`) will **not** have `service.name: "cde-building-power-service"`, so narrow filters will hide it. Use the options below to watch **every** incoming request live:
+
+1. **Live Auto-Refresh in Kibana Discover (`http://127.0.0.1:5601/app/discover`):**
+   * Use the broad filter for all Kong traffic (or external-only traffic excluding localhost tests):
+     ```kql
+     log_source: "kong-gateway"
+     ```
+     ```kql
+     log_source: "kong-gateway" and not request.headers.host: ("127.0.0.1:8088" or "localhost:8088")
+     ```
+   * Click the **calendar icon** next to **Last 15 minutes** (top-right) -> set **Refresh every `5` seconds** -> click **Start**.
+   * Requests arriving over Cloudflare show `request.headers.host: isems-office-cde.somesolutions.xyz` (local server tests show `127.0.0.1:8088`).
+
+2. **Instant Live Stream in Server Terminal:**
+   ```bash
+   # Watch every HTTP hit reaching Kong in real time (Ctrl+C to stop)
+   docker logs -f --tail 20 kong-gateway
+
+   # Optional (2nd terminal): watch Building API payload / 422 validation errors live
+   docker logs -f --tail 20 cde-building-api
+
+   # Optional: check Cloudflare Tunnel logs if nothing reaches Kong
+   docker logs --tail 50 cloudflared
+   ```
+
+3. **Quick Status Code Diagnosis:**
+   * **`404` in `kong-gateway`:** Wrong URL path (must be `POST /v1/niagara/power-status` or `POST /v1/hikvision/events`).
+   * **`401` in `kong-gateway`:** Missing or incorrect `X-API-Key: cde-building-power-key-2026` header.
+   * **`422` in `kong-gateway` / `cde-building-api`:** JSON payload format or `Content-Type: application/json` header issue.
+   * **Nothing in `kong-gateway`:** Request is not reaching the server (check client outbound firewall/DNS or Cloudflare Security -> Events).
 
 ---
 
