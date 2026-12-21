@@ -582,18 +582,25 @@
         card.classList.add("mq-flash");
       }
 
-      const pointsHtml = POINT_ORDER.map(p => {
+      const coreKeys = new Set(POINT_ORDER.map(p => p.key));
+      const extraPoints = Object.keys(points)
+        .filter(k => !coreKeys.has(k))
+        .map(k => ({ key: k, label: k.replace(/_/g, " ") }));
+      const allRenderPoints = [...POINT_ORDER, ...extraPoints];
+
+      const esc = (s) => String(s ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[ch]));
+      const pointsHtml = allRenderPoints.map(p => {
         const pt = points[p.key];
         const st = pt?.status || "UNKNOWN";
         const raw = pt?.raw ?? "No telemetry yet";
         const sid = pt?.sensor_id || "";
         return `
-          <div class="point-item" title="${sid} | ${pt?.brick_equipment_uri || ''}">
+          <div class="point-item" title="${esc(sid)} | ${esc(pt?.brick_equipment_uri || '')}">
             <div class="point-left">
-              <div class="point-name">${p.label}</div>
-              <div class="point-raw">${raw}</div>
+              <div class="point-name">${esc(p.label)}</div>
+              <div class="point-raw">${esc(raw)}</div>
             </div>
-            <span class="point-status st-${st}">${st}</span>
+            <span class="point-status st-${esc(st)}">${esc(st)}</span>
           </div>
         `;
       }).join("");

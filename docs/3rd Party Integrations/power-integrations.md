@@ -156,6 +156,9 @@ Note that Niagara's `"System Status"` block combines **electrical power** (6 poi
 | `UPS_Output_L3` | `MOE-*-UPS-L3` | `power` | `Main_UPS` (`brick:UPS`) | `brick:Status` / `brick:Power_Alarm` | `"Phase Available"` | `POWER_LOSS` | `CRITICAL` |
 | `Fire_Alarm_Status` | `MOE-*-FACP-ALARM` | `fire` | `Fire_Alarm_Panel` (`brick:Fire_Safety_System`) | `brick:Fire_Alarm` | `"Normal"` | `FIRE_ALARM`\* | `CRITICAL` |
 | `Fire_Alarm_Panel_Power_Status` | `MOE-*-FACP-POWER` | `fire` | `Fire_Alarm_Panel` (`brick:Fire_Safety_System`) | `brick:Power_Alarm` | `"Power Available"` | `POWER_LOSS` | `HIGH` |
+| *Any custom extra field* (e.g., `Generator_Status`, `MDB_Breaker_Status`, `Smoke_Detector_L2`) | `MOE-*-EXT-<SLUG>` | `niagara_fire` *(if name contains `fire`/`smoke`/`facp`)* else `niagara_power` | `equip:<Field_Name>` (`brick:Fire_Safety_System` / `brick:Electrical_Equipment`) | `brick:Status` / `brick:Alarm` | `"Normal"`, `"Available"`, `"ON"`, `"OK"`, `"Standby"`, `"Ready"`, `"Healthy"` | `FIRE_ALARM` / `POWER_LOSS` | `CRITICAL` / `HIGH` |
+
+> **Dynamic Field Support:** Core 8 point names are matched case-insensitively (tolerating spaces/hyphens), and any additional vendor fields outside the 8 core points are dynamically ingested with a deterministic Brick fallback mapping — persisted to Bronze/Silver/Gold, returned in `/v1/schools/power-status`, pushed to Mosquitto MQ, and tracked by the 60s staleness watchdog.
 
 > \*Note: `silver.fact_power_events` currently constrains `alert_type` to electrical values (`POWER_LOSS`, `POWER_RESTORED`, `OVERVOLTAGE`, `UNDERVOLTAGE`, `OVERLOAD`, `SENSOR_OFFLINE`). Either extend that `CHECK` constraint (and `AlertType` enum in `building/src/models.py`) to add `FIRE_ALARM` & `FIRE_NORMAL`, or route `Fire_Alarm_Status` to a fire-aware subsystem table/column while keeping all 8 points unified in the school status view.
 

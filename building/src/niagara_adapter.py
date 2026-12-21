@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -171,6 +172,120 @@ NIAGARA_POINT_SPECS: tuple[PointSpec, ...] = (
 
 POINT_SPECS_BY_FIELD: dict[str, PointSpec] = {spec.field_name: spec for spec in NIAGARA_POINT_SPECS}
 UNKNOWN_STRINGS: frozenset[str] = frozenset({"", "unknown", "offline", "comm fail", "comm_fail", "n/a", "null", "none"})
+METADATA_FIELDS: frozenset[str] = frozenset({"timestamp", "simulated", "school_id", "school_name", "sendtime", "sent_at"})
+DYNAMIC_POWER_HEALTHY: frozenset[str] = frozenset(
+    {"phase available", "power available", "available", "normal", "on", "ok", "healthy", "standby", "ready"}
+)
+DYNAMIC_FIRE_HEALTHY: frozenset[str] = frozenset({"normal", "ok", "clear", "idle"})
+DYNAMIC_SENSOR_MARKER = "-EXT-"
+
+
+def _normalize_field_key(name: str) -> str:
+    """Normalize field names for case/space/hyphen-insensitive core contract lookup."""
+    return re.sub(r"[\s\-_]+", "_", name.strip()).strip("_").lower()
+
+
+POINT_SPECS_BY_NORMALIZED: dict[str, PointSpec] = {
+    _normalize_field_key(spec.field_name): spec for spec in NIAGARA_POINT_SPECS
+}
+
+
+def build_dynamic_point_spec(field_name: str) -> PointSpec:
+    """Create a PointSpec on the fly for any custom vendor field outside the 8 core points."""
+    clean_name = field_name.strip()
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", clean_name).strip("-").upper()
+    if not slug:
+        slug = hashlib.sha1(clean_name.encode("utf-8")).hexdigest()[:8].upper()
+    # Keep sensor_id well within VARCHAR(128)
+    suffix = f"EXT-{slug[:96]}"
+    lowered = clean_name.lower()
+    is_fire = any(tok in lowered for tok in ("fire", "smoke", "facp"))
+    if is_fire:
+        return PointSpec(
+            field_name=clean_name,
+            sensor_suffix=suffix,
+            subsystem="niagara_fire",
+            panel_name=clean_name,
+            healthy_values=DYNAMIC_FIRE_HEALTHY,
+            fault_alert=AlertType.FIRE_ALARM,
+            normal_alert=AlertType.FIRE_NORMAL,
+            fault_severity="CRITICAL",
+            is_fire_point=True,
+        )
+    return PointSpec(
+        field_name=clean_name,
+        sensor_suffix=suffix,
+        subsystem="niagara_power",
+        panel_name=clean_name,
+        healthy_values=DYNAMIC_POWER_HEALTHY,
+        fault_alert=AlertType.POWER_LOSS,
+        normal_alert=AlertType.POWER_RESTORED,
+        fault_severity="HIGH",
+        is_fire_point=False,
+    )
+
+
+def resolve_point_spec(field_name: str) -> tuple[PointSpec, bool]:
+    """Resolve (PointSpec, is_dynamic) matching core 8 points case-insensitively or building dynamically."""
+    exact = POINT_SPECS_BY_FIELD.get(field_name)
+    if exact is not None:
+        return exact, False
+    norm = POINT_SPECS_BY_NORMALIZED.get(_normalize_field_key(field_name))
+    if norm is not None:
+        return norm, False
+    return build_dynamic_point_spec(field_name), True
+
+
+def build_dynamic_brick_mapping(
+    school: SchoolDef,
+    spec: PointSpec,
+    sensor_id: str,
+    ontology_version: str,
+) -> dict[str, Any]:
+    """Synthesize a deterministic Brick fallback mapping so dynamic vendor fields persist to Silver/Gold."""
+    uri_slug = re.sub(r"[^A-Za-z0-9_]+", "_", spec.field_name).strip("_") or "Custom_Point"
+    equip_class = "brick:Fire_Safety_System" if spec.is_fire_point else "brick:Electrical_Equipment"
+    return {
+        "school_id": school.school_id,
+        "sensor_id": sensor_id,
+        "subsystem": spec.subsystem,
+        "building_id": f"{school.school_id}_MAIN",
+        "building_name": f"{school.school_name} Main Building",
+        "level": "1",
+        "room_id": "MAIN_ELECTRICAL_ROOM",
+        "room_name": "Main Electrical Room",
+        "panel_name": spec.field_name,
+        "brick_site_uri": f"urn:brick:site:{school.school_id}",
+        "brick_building_uri": f"urn:brick:site:{school.school_id}:building:Main_Building",
+        "brick_floor_uri": f"urn:brick:site:{school.school_id}:floor:L1",
+        "brick_room_uri": f"urn:brick:site:{school.school_id}:room:Main_Electrical_Room",
+        "brick_equipment_uri": f"urn:brick:site:{school.school_id}:equip:{uri_slug}",
+        "brick_equipment_class": equip_class,
+        "alarm_point_uri": f"urn:brick:site:{school.school_id}:point:{sensor_id}_Alarm",
+        "status_point_uri": f"urn:brick:site:{school.school_id}:point:{sensor_id}_Status",
+        "voltage_point_uri": None,
+        "primary_point_uri": f"urn:brick:site:{school.school_id}:point:{sensor_id}_Status",
+        "ontology_version": ontology_version,
+    }
+
+
+def _flatten_status_fields(status_obj: dict[str, Any], prefix: str = "") -> list[tuple[str, Any]]:
+    """Extract scalar (field_name, value) pairs from a Niagara status object (flattens nested dicts)."""
+    items: list[tuple[str, Any]] = []
+    for raw_key, raw_val in status_obj.items():
+        key_str = str(raw_key).strip()
+        if not key_str:
+            continue
+        if not prefix and key_str.lower() in METADATA_FIELDS:
+            continue
+        full_key = f"{prefix}_{key_str}" if prefix else key_str
+        if isinstance(raw_val, dict):
+            items.extend(_flatten_status_fields(raw_val, prefix=full_key))
+        elif isinstance(raw_val, list):
+            items.append((full_key, json.dumps(raw_val, separators=(",", ":"))))
+        else:
+            items.append((full_key, raw_val))
+    return items
 
 
 def _iso_utc(dt: datetime | None) -> str | None:
@@ -242,8 +357,10 @@ def compute_derived_school_state(
     is_stale: bool,
 ) -> tuple[str, str, bool]:
     """Compute (overall_status, power_mode, fire_alarm_active) from normalized points."""
-    fire_pt = points.get("Fire_Alarm_Status")
-    fire_alarm_active = bool(fire_pt and fire_pt.status == "ALARM")
+    fire_alarm_active = any(
+        pt.subsystem == "niagara_fire" and pt.status == "ALARM"
+        for pt in points.values()
+    )
 
     if is_stale or not points:
         return "OFFLINE", "UNKNOWN", fire_alarm_active
@@ -259,6 +376,10 @@ def compute_derived_school_state(
         if k in points
     ]
     facp_power = points.get("Fire_Alarm_Panel_Power_Status")
+    extra_fault = any(
+        name not in POINT_SPECS_BY_FIELD and pt.status in ("OFF", "ALARM")
+        for name, pt in points.items()
+    )
 
     if not sceco_statuses and not ups_statuses:
         power_mode = "UNKNOWN"
@@ -277,6 +398,7 @@ def compute_derived_school_state(
         overall_status = "CRITICAL"
     elif (
         power_mode == "ON_UPS_BATTERY"
+        or extra_fault
         or (facp_power is not None and facp_power.status != "ON")
         or any(p.status == "UNKNOWN" for p in points.values())
     ):
@@ -353,6 +475,7 @@ class NiagaraService:
         self.mqtt = mqtt_publisher or MqttPublisher(settings)
         # In-memory cache of last normalized signature per (school_id, field_name)
         self._last_point_state: dict[str, dict[str, tuple[str, str, str | None]]] = {}
+        self._dynamic_specs: dict[str, dict[str, PointSpec]] = {}
         self._last_heartbeat: dict[str, datetime] = {}
         self._last_state_change: dict[str, datetime] = {}
         self._stale_schools: set[str] = set()
@@ -366,10 +489,14 @@ class NiagaraService:
             return
         by_sensor = {r["sensor_id"]: r for r in rows}
         state_map: dict[str, tuple[str, str, str | None]] = {}
+        dyn_map = self._dynamic_specs.setdefault(school.school_id, {})
         latest_hb: datetime | None = None
         latest_ev: datetime | None = None
+        core_sids: set[str] = set()
+
         for spec in NIAGARA_POINT_SPECS:
             sid = sensor_id_for(school, spec)
+            core_sids.add(sid)
             rec = by_sensor.get(sid)
             if not rec:
                 continue
@@ -384,6 +511,26 @@ class NiagaraService:
                 latest_hb = hb
             if ev and (latest_ev is None or ev > latest_ev):
                 latest_ev = ev
+
+        dyn_prefix = f"{school.sensor_prefix}{DYNAMIC_SENSOR_MARKER}"
+        for sid, rec in by_sensor.items():
+            if sid in core_sids or not sid.startswith(dyn_prefix):
+                continue
+            field_name = str(rec.get("panel_name") or sid[len(dyn_prefix):]).strip()
+            spec = build_dynamic_point_spec(field_name)
+            dyn_map[spec.field_name] = spec
+            state_map[spec.field_name] = (
+                str(rec["power_status"]),
+                str(rec["alert_type"]),
+                rec.get("vendor_raw_value"),
+            )
+            hb = _parse_dt(rec.get("last_heartbeat_at") or rec.get("last_event_time"))
+            ev = _parse_dt(rec.get("last_event_time"))
+            if hb and (latest_hb is None or hb > latest_hb):
+                latest_hb = hb
+            if ev and (latest_ev is None or ev > latest_ev):
+                latest_ev = ev
+
         if state_map:
             self._last_point_state[school.school_id] = state_map
         if latest_hb:
@@ -445,18 +592,24 @@ class NiagaraService:
         for school, status_obj in blocks:
             self._hydrate_school_cache(school)
             prev_map = self._last_point_state.setdefault(school.school_id, {})
+            dyn_map = self._dynamic_specs.setdefault(school.school_id, {})
             was_stale = school.school_id in self._stale_schools
 
             changed_points: list[str] = []
             changed_events: list[tuple[str, CloudEventPower]] = []
             unchanged_sensor_ids: list[str] = []
-            received_count = 0
 
-            for spec in NIAGARA_POINT_SPECS:
-                if spec.field_name not in status_obj:
-                    continue
-                received_count += 1
-                raw_val = status_obj[spec.field_name]
+            # Resolve all fields: core 8 points (case/space/hyphen-insensitive) + any dynamic extra vendor fields
+            resolved_items: dict[str, tuple[PointSpec, bool, Any]] = {}
+            for raw_field, raw_val in _flatten_status_fields(status_obj):
+                spec, is_dynamic = resolve_point_spec(raw_field)
+                resolved_items[spec.field_name] = (spec, is_dynamic, raw_val)
+
+            received_count = len(resolved_items)
+
+            for spec, is_dynamic, raw_val in resolved_items.values():
+                if is_dynamic:
+                    dyn_map[spec.field_name] = spec
                 power_status, alert_type, severity, _dt_status, raw_str = normalize_point_value(spec, raw_val)
                 sig = (power_status.value, alert_type.value, raw_str)
                 sid = sensor_id_for(school, spec)
@@ -500,13 +653,18 @@ class NiagaraService:
                                 building=f"{school.school_name} Main Building",
                                 level="1",
                                 room="Main Electrical Room",
-                                panel=f"{spec.panel_name} ({school.school_name})",
+                                panel=spec.field_name if is_dynamic else f"{spec.panel_name} ({school.school_name})",
                             ),
                             vendor_raw_value=raw_str,
                             simulated=simulated,
                         ),
                     )
-                    await self.worker.process_event(cloud_event)
+                    fallback = (
+                        build_dynamic_brick_mapping(school, spec, sid, self.settings.ontology_version)
+                        if is_dynamic
+                        else None
+                    )
+                    await self.worker.process_event(cloud_event, fallback_mapping=fallback)
                     changed_events.append((sid, cloud_event))
                 else:
                     unchanged_sensor_ids.append(sid)
@@ -584,8 +742,10 @@ class NiagaraService:
         latest_hb = self._last_heartbeat.get(school.school_id)
         latest_change = self._last_state_change.get(school.school_id)
 
+        core_sids: set[str] = set()
         for spec in NIAGARA_POINT_SPECS:
             sid = sensor_id_for(school, spec)
+            core_sids.add(sid)
             rec = by_sensor.get(sid)
             mapping = self.store.get_mapping(school.school_id, sid)
 
@@ -623,6 +783,32 @@ class NiagaraService:
                     brick_point_uri=mapping.get("primary_point_uri") if mapping else None,
                     last_event_time=None,
                 )
+
+        # Include any dynamically ingested extra vendor points stored for this school
+        dyn_prefix = f"{school.sensor_prefix}{DYNAMIC_SENSOR_MARKER}"
+        for sid, rec in by_sensor.items():
+            if sid in core_sids or not sid.startswith(dyn_prefix):
+                continue
+            field_name = str(rec.get("panel_name") or sid[len(dyn_prefix):]).strip()
+            spec = build_dynamic_point_spec(field_name)
+            hb = _parse_dt(rec.get("last_heartbeat_at") or rec.get("last_event_time"))
+            ev_t = _parse_dt(rec.get("last_event_time"))
+            if hb and (latest_hb is None or hb > latest_hb):
+                latest_hb = hb
+            if ev_t and (latest_change is None or ev_t > latest_change):
+                latest_change = ev_t
+
+            points[spec.field_name] = SchoolPointStatus(
+                sensor_id=sid,
+                subsystem=spec.subsystem,
+                status=_dt_status_from_stored(spec, rec["power_status"]),
+                alert_type=str(rec["alert_type"]),
+                raw=rec.get("vendor_raw_value"),
+                severity=str(rec["severity"]),
+                brick_equipment_uri=rec.get("brick_equipment_uri"),
+                brick_point_uri=rec.get("status_point_uri") or rec.get("alarm_point_uri"),
+                last_event_time=_iso_utc(ev_t),
+            )
 
         threshold = timedelta(seconds=self.settings.niagara_stale_threshold_seconds)
         is_stale = (
@@ -670,7 +856,10 @@ class NiagaraService:
             newly_stale.append(school.school_id)
 
             prev_map = self._last_point_state.setdefault(school.school_id, {})
-            for spec in NIAGARA_POINT_SPECS:
+            all_specs: list[tuple[PointSpec, bool]] = [(s, False) for s in NIAGARA_POINT_SPECS] + [
+                (s, True) for s in self._dynamic_specs.get(school.school_id, {}).values()
+            ]
+            for spec, is_dynamic in all_specs:
                 sid = sensor_id_for(school, spec)
                 prev_map[spec.field_name] = (PowerStatus.UNKNOWN.value, AlertType.SENSOR_OFFLINE.value, None)
                 self._transition_seq += 1
@@ -695,13 +884,18 @@ class NiagaraService:
                             building=f"{school.school_name} Main Building",
                             level="1",
                             room="Main Electrical Room",
-                            panel=f"{spec.panel_name} ({school.school_name})",
+                            panel=spec.field_name if is_dynamic else f"{spec.panel_name} ({school.school_name})",
                         ),
                         vendor_raw_value=None,
                         simulated=False,
                     ),
                 )
-                await self.worker.process_event(ev)
+                fallback = (
+                    build_dynamic_brick_mapping(school, spec, sid, self.settings.ontology_version)
+                    if is_dynamic
+                    else None
+                )
+                await self.worker.process_event(ev, fallback_mapping=fallback)
 
             snapshot = self.get_school_status(school.school_id, now=current_time)
             await self.mqtt.publish(

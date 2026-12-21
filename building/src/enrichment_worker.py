@@ -138,6 +138,7 @@ class EnrichmentWorker:
         event: CloudEventPower,
         *,
         webhook_id: str | None = None,
+        fallback_mapping: dict[str, Any] | None = None,
     ) -> IngestResponse:
         """Process a validated CloudEvents 1.0 power event end-to-end (idempotent & non-blocking)."""
         started = time.perf_counter()
@@ -146,7 +147,7 @@ class EnrichmentWorker:
 
         # 1. Event-level idempotency check on (source, id)
         if self.store.has_raw_event(event.source, event.id):
-            existing_mapping = self.cache.resolve(data.school_id, data.sensor_id)
+            existing_mapping = self.cache.resolve(data.school_id, data.sensor_id) or fallback_mapping
             return IngestResponse(
                 status="duplicate",
                 deduplicated=True,
@@ -159,7 +160,7 @@ class EnrichmentWorker:
             )
 
         # 2. Fast in-flight Brick ontology resolution (< 50ms)
-        mapping = self.cache.resolve(data.school_id, data.sensor_id)
+        mapping = self.cache.resolve(data.school_id, data.sensor_id) or fallback_mapping
         is_quarantined = mapping is None
         quarantine_reason = (
             f"Unmapped sensor_id '{data.sensor_id}' for school '{data.school_id}' in ontology.brick_entity_mapping"

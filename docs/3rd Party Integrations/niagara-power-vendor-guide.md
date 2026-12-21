@@ -90,9 +90,11 @@ A single endpoint (`POST /v1/niagara/power-status`) accepts payloads from **eith
 | `Fire_Alarm_Status` | Fire Alarm Control Panel | `"Normal"` | Any non-healthy string (e.g., `"Alarm"`, `"Fire"`, `"Active"`) raises `FIRE_ALARM` (`CRITICAL`). |
 | `Fire_Alarm_Panel_Power_Status` | Fire Alarm Control Panel Power | `"Power Available"` | Any non-healthy string (e.g., `"Power Fail"`, `"No Power"`) raises `POWER_LOSS` (`HIGH`). |
 
-> **Fail-Safe Handling:**
+> **Fail-Safe & Extensible Field Handling:**
 > * `null`, `""`, `"Unknown"`, `"Offline"`, or `"Comm Fail"` is treated as `UNKNOWN` (`SENSOR_OFFLINE`).
 > * All raw strings sent by Niagara are preserved verbatim alongside the normalized status.
+> * **Flexible core field matching:** The 8 core point names above are matched case-insensitively and tolerate spaces or hyphens (e.g., `main_sceco_input_l1`, `Main SCECO Input L1`).
+> * **Dynamic extra fields supported:** Any additional custom fields included under `"System Status"` (e.g., `Generator_Status`, `MDB_Breaker_Status`, `Smoke_Detector_L2`) are **automatically ingested** — never silently dropped — persisted to Bronze/Silver/Gold Data Mart with sensor ID `MOE-{BOYS|GIRLS}-EXT-<SLUG>`, returned in `/v1/schools/power-status`, and published live to Mosquitto MQ (`schools/{school_id}/power/{sensor_id}/events` & retained `.../status`). Field names containing `fire`, `smoke`, or `facp` are automatically classified as `niagara_fire` (`CRITICAL` on alarm); other custom points default to `niagara_power` (`HIGH` on fault).
 
 ---
 

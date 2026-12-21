@@ -252,3 +252,78 @@ async def test_niagara_staleness_watchdog_and_recovery(niagara_app) -> None:
     rec = await svc.ingest_payload(_boys_payload(), now=t_recover)
     assert rec.schools[0].overall_status == "NORMAL"
     assert svc.get_school_status("MOE_BOYS_SCHOOL", now=t_recover).is_stale is False
+
+
+async def test_niagara_case_insensitive_core_and_dynamic_extra_fields(niagara_app) -> None:
+    transport = httpx.ASGITransport(app=niagara_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Mix case/space variations of core points + custom extra power & fire points
+        payload = {
+            "Boys_School": {
+                "System Status": {
+                    "main_sceco_input_l1": "Phase Available",
+                    "Main SCECO Input L2": "Phase Available",
+                    "Main-SCECO-Input-L3": "Phase Available",
+                    "UPS_Output_L1": "Phase Available",
+                    "UPS_Output_L2": "Phase Available",
+                    "UPS_Output_L3": "Phase Available",
+                    "Fire_Alarm_Status": "Normal",
+                    "Fire_Alarm_Panel_Power_Status": "Power Available",
+                    "Generator_Status": "Standby",
+                    "MDB_Breaker_Status": "Normal",
+                    "Smoke_Detector_L2": "Normal",
+                }
+            }
+        }
+        r1 = await client.post("/v1/niagara/power-status", json=payload)
+        assert r1.status_code == 200
+        s1 = r1.json()["schools"][0]
+        assert s1["points_received"] == 11
+        assert s1["state_changes_detected"] == 11
+        assert s1["overall_status"] == "NORMAL"
+        assert s1["power_mode"] == "MAINS"
+        assert "schools/MOE_BOYS_SCHOOL/power/MOE-BOYS-EXT-GENERATOR-STATUS/events" in s1["mqtt_published_topics"]
+        assert "schools/MOE_BOYS_SCHOOL/power/MOE-BOYS-EXT-MDB-BREAKER-STATUS/events" in s1["mqtt_published_topics"]
+        assert "schools/MOE_BOYS_SCHOOL/power/MOE-BOYS-EXT-SMOKE-DETECTOR-L2/events" in s1["mqtt_published_topics"]
+
+        # 2. Repeat identical snapshot -> COV deduplicates dynamic fields too (0 changes, 0 MQ publishes)
+        r2 = await client.post("/v1/niagara/power-status", json=payload)
+        assert r2.status_code == 200
+        assert r2.json()["schools"][0]["state_changes_detected"] == 0
+        assert r2.json()["schools"][0]["mqtt_published_topics"] == []
+
+        # 3. Extra power point faults -> overall_status becomes WARNING and appears in REST & MQ
+        payload["Boys_School"]["System Status"]["MDB_Breaker_Status"] = "Tripped"
+        r3 = await client.post("/v1/niagara/power-status", json=payload)
+        assert r3.status_code == 200
+        s3 = r3.json()["schools"][0]
+        assert s3["state_changes_detected"] == 1
+        assert s3["changed_points"] == ["MDB_Breaker_Status"]
+        assert s3["overall_status"] == "WARNING"
+
+        snap = (await client.get("/v1/schools/MOE_BOYS_SCHOOL/power-status")).json()
+        assert snap["overall_status"] == "WARNING"
+        assert snap["points"]["Generator_Status"]["status"] == "ON"
+        assert snap["points"]["Generator_Status"]["raw"] == "Standby"
+        assert snap["points"]["Generator_Status"]["sensor_id"] == "MOE-BOYS-EXT-GENERATOR-STATUS"
+        assert snap["points"]["MDB_Breaker_Status"]["status"] == "OFF"
+        assert snap["points"]["MDB_Breaker_Status"]["raw"] == "Tripped"
+        assert snap["points"]["Smoke_Detector_L2"]["status"] == "NORMAL"
+
+        # 4. Extra fire/smoke point alarms -> fire_alarm_active=True & overall_status=CRITICAL
+        payload["Boys_School"]["System Status"]["Smoke_Detector_L2"] = "Alarm"
+        r4 = await client.post("/v1/niagara/power-status", json=payload)
+        assert r4.status_code == 200
+        s4 = r4.json()["schools"][0]
+        assert s4["fire_alarm_active"] is True
+        assert s4["overall_status"] == "CRITICAL"
+
+        # 5. Staleness watchdog marks dynamic points OFFLINE alongside core 8 points
+        svc = niagara_app.state.niagara
+        future = datetime.now(timezone.utc) + timedelta(seconds=120)
+        stale = await svc.check_stale_schools(now=future)
+        assert stale == ["MOE_BOYS_SCHOOL"]
+        stale_snap = svc.get_school_status("MOE_BOYS_SCHOOL", now=future)
+        assert stale_snap.points["Generator_Status"].status == "UNKNOWN"
+        assert stale_snap.points["MDB_Breaker_Status"].status == "UNKNOWN"
+        assert stale_snap.points["Smoke_Detector_L2"].status == "UNKNOWN"

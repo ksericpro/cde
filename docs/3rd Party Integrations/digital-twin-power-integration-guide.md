@@ -159,6 +159,8 @@ To keep the 3D Digital Twin **instantaneously responsive** while staying **100% 
 }
 ```
 
+> **Dynamic Extra Points:** Beyond the 8 core fields above, if Niagara sends additional custom points (e.g., `Generator_Status`, `MDB_Breaker_Status`), CDE dynamically ingests them and includes them in `points` with sensor IDs formatted as `MOE-{BOYS|GIRLS}-EXT-<SLUG>` (and publishes COV events on `schools/{school_id}/power/MOE-*-EXT-*/events`). Render `points` dynamically rather than hardcoding only the 8 keys so new vendor points appear automatically.
+
 ### 2.4 Message Payload — `schools/{school_id}/power/{sensor_id}/events` (CloudEvents 1.0)
 
 ```json
