@@ -249,19 +249,7 @@ tail -n 20 elk/logstash/cr2-staging/cr2_events.jsonl
 | **Password** | `Kspro123CR288` |
 | **Kafka Ingest Endpoint** | `demo-siem.solution-ai.xyz:9093` (topic: `cr2.in.cde-kafka`, user: `pub.cde-kafka`) |
 
-### Troubleshooting: `Disconnecting from node 1 due to socket connection setup timeout`
-
-If `cde-logstash` logs show:
-
-```text
-Successfully logged in.
-Cluster ID: TVyxu19Gu9cJdHnXU6NB0Q
-Disconnecting from node 1 due to socket connection setup timeout.
-```
-
-* **What it means:** CDE TLS (`cr2-ca.pem`) and SCRAM-SHA-512 auth succeeded against `demo-siem.solution-ai.xyz:9093`, **but CR2's Kafka broker advertised its AWS private VPC IP (`172.31.40.5:9093`) for `node 1`**, which is unreachable over the public internet.
-* **Fix (CR2 side):** Ask the CR2 team to set their external Kafka broker listener's `advertised.listeners` to `SASL_SSL://demo-siem.solution-ai.xyz:9093` (or `54.255.55.41:9093`). Once updated, Logstash's disk-backed `cr2-siem` queue (`512 MB`) automatically drains without any CDE restart.
-* **Debug proof command:** `cd connectors && uv run python send_cr2_log.py --test --debug`
+*(If `https://demo-siem.solution-ai.xyz/` is not showing events, see [Section 7.2](#72-if-cr2-siem-portal-does-not-show-events) below for Kafka diagnostic commands and the `node 1` `advertised.listeners` check.)*
 
 ---
 
@@ -380,6 +368,71 @@ $ts=(Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"); $id=Get-Date 
   * **Power Monitoring:** prints granular CloudEvent(s) on `schools/{school_id}/power/{sensor_id}/events` plus an updated snapshot on `schools/{school_id}/power/status`. *(Routine 10-second Niagara heartbeats with no state change are filtered by COV deduplication and do not spam `.../events`.)*
   * **HikCentral Access (`isHistory: 0`):** prints live PII-masked events on `schools/{school_id}/access/{door_id}/events` plus the updated retained `schools/{school_id}/access/status`. *(Cached replays with `isHistory: 1` are stored in the Data Mart only and suppressed from MQ.)*
 * **Visual Browser Alternative:** Open [`docs/3rd Party Integrations/power_digital_twin_simulator.html`](3rd%20Party%20Integrations/power_digital_twin_simulator.html) with the **Production Cloudflare** preset to watch both Power and Access MQ streams live in the UI.
+
+---
+
+## 7. End-to-End Debugging & Verification Checklist (Kibana, Logstash & CR2 Kafka)
+
+### 7.1 If Kibana Does Not Show Your Test Trigger (`Section 6.3`)
+
+1. **Check the Kibana UI Time Picker First:**
+   * Ensure the top-right time range is set to **Last 15 minutes** (or **Today**) — not a frozen absolute date range from an earlier session — and click **Refresh** (or enable **Refresh every `5` seconds**).
+   * Use the broad KQL query `log_source: "kong-gateway"` or `log_source: "kong-gateway" and request.uri: *niagara*`.
+   * **Reading results at a glance:**
+     * `latencies.proxy > 0` + `consumer.username: cde-building-power-client` = authenticated & processed by `cde-building-api`.
+     * `latencies.proxy: -1` + no `consumer.username` = rejected at Kong (`404` wrong path / browser `GET`, or `401` missing/wrong `X-API-Key`).
+     * `request.headers.cdn-loop: cloudflare` / `request.headers.host: isems-office-cde.somesolutions.xyz` = arrived from outside over Cloudflare (local tests show `127.0.0.1:8088`).
+
+2. **Run the Server Hop-by-Hop Diagnostic Block (`/opt/cde`):**
+   ```bash
+   echo "=== 1. ELK & Kong Container Status ==="
+   docker ps -a --format "table {{.Names}}\t{{.Status}}" | grep -E "NAMES|cde-|kong-"
+
+   echo "=== 2. Elasticsearch Health & Latest Indices (check today's date) ==="
+   curl -s http://127.0.0.1:9200/_cluster/health; echo ""
+   curl -s "http://127.0.0.1:9200/_cat/indices/cde-*?v&s=index:desc" | head -n 15
+
+   echo "=== 3. Kong tcp-log Plugin & Recent Kong Logs ==="
+   curl -s http://127.0.0.1:8001/plugins | grep -o '"name":"tcp-log"[^}]*}'
+   docker logs --tail 20 kong-gateway 2>&1 | grep -iE "niagara|power-status|tcp-log|logstash|error"
+
+   echo "=== 4. Logstash Pipeline Stats & Recent Errors/Warnings ==="
+   curl -s http://127.0.0.1:9600/_node/stats/pipelines/main | grep -o '"events":{[^}]*}'
+   curl -s http://127.0.0.1:9600/_node/stats/pipelines/cr2-siem | grep -o '"queue":{[^}]*}'
+   docker logs --tail 40 cde-logstash 2>&1 | grep -iE "error|warn|queue|full|unavailable|kafka|elasticsearch" | tail -n 20
+   ```
+
+### 7.2 If CR2 SIEM Portal Does Not Show Events
+
+Run these 3 checks on the production server (`/opt/cde`):
+
+```bash
+echo "=== 1. cr2-siem Pipeline Output & Queue Stats ==="
+curl -s http://127.0.0.1:9600/_node/stats/pipelines/cr2-siem | grep -o '"events":{[^}]*}\|\"outputs\":\[[^]]*\]\|\"queue\":{[^}]*}'
+
+echo "=== 2. Recent Logstash Kafka / CR2 Logs ==="
+docker logs --tail 40 cde-logstash 2>&1 | grep -iE "kafka|cr2|node 1|timeout|error|warn|cluster"
+
+echo "=== 3. Confirm what IP CR2 Kafka node 1 is advertising ==="
+cd /opt/cde/connectors && uv run python send_cr2_log.py --test --debug 2>&1 | grep -iE "172\.31|demo-siem|broker|fail|delivered|timeout" | tail -n 15
+```
+
+#### Common Findings & Fixes
+
+* **Output plugin shows `"name":"file"` instead of `"name":"kafka"`:**
+  Logstash is still mounted in staging mode (`cr2_siem_staging.conf`). Ensure `elk/.env` has `CR2_SIEM_PIPELINE=cr2_siem_kafka.conf` and recreate Logstash with `--env-file`:
+  ```bash
+  docker compose --env-file /opt/cde/elk/.env -f /opt/cde/elk/docker-compose.yml up -d --force-recreate logstash
+  ```
+* **Logstash fails to start on `/etc/logstash/cr2-ca.pem`:**
+  Docker auto-created an empty directory because `*.pem` is gitignored. See Section 4 Mode B Step 2 (`rmdir connectors/cr2-ca.pem` and write the public CA cert file).
+* **Logstash authenticates (`Successfully logged in.` / `Cluster ID: TVyxu19Gu9cJdHnXU6NB0Q`) but logs:**
+  ```text
+  [WARN][org.apache.kafka.clients.NetworkClient][cr2-siem] Connection to node 1 (172.31.40.5/172.31.40.5:9093) could not be established. Broker may not be available.
+  [INFO][logstash.outputs.kafka][cr2-siem] producer send failed, will retry sending {:exception=>Java::OrgApacheKafkaCommonErrors::TimeoutException, :message=>"Topic cr2.in.cde-kafka not present in metadata after 60000 ms."}
+  ```
+  * **Root cause (CR2 broker side):** CDE TLS + SCRAM-SHA-512 auth succeeded, **but CR2's Kafka broker advertised its AWS private VPC IP (`172.31.40.5:9093`) for `node 1`**, which is unreachable over the public internet.
+  * **Fix (CR2 team):** Update the CR2 Kafka broker's external `advertised.listeners` from `172.31.40.5:9093` to `SASL_SSL://demo-siem.solution-ai.xyz:9093` (or `54.255.55.41:9093`) and restart the broker. Once updated, CDE events will deliver to `cr2.in.cde-kafka` automatically with no CDE changes required.
 
 ---
 
