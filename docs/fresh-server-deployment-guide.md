@@ -1,0 +1,222 @@
+# CDE Fresh Server Deployment Guide (Niagara Power, Hikvision Access & Navori Signage)
+
+Step-by-step runbook to install the **Common Data Environment (CDE)** from scratch on a brand-new blank Linux server (Ubuntu 22.04 / 24.04) with **Niagara Power & Fire (`D15.1`–`D15.5`)**, **HikCentral Pro (Hikvision) Access Control**, **Navori QL SaaS Digital Signage (`D16.1`–`D16.2`)**, **Mosquitto MQ**, **Kong API Gateway**, **Postgres + MinIO Data Mart**, and optional **ELK + CR2 SIEM**.
+
+---
+
+## 1. Blank Server Prerequisites (Ubuntu / Debian)
+
+```bash
+sudo apt-get update
+sudo apt-get install -y git curl ca-certificates gnupg
+
+# Install Docker Engine + Docker Compose plugin
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker "$USER"
+# Log out & back in (or run: newgrp docker)
+
+# Clone CDE repository to /opt/cde
+sudo mkdir -p /opt/cde
+sudo chown -R "$USER:$USER" /opt/cde
+git clone <YOUR_CDE_GIT_REPO_URL> /opt/cde
+cd /opt/cde
+
+# Create shared Docker network used by all CDE containers
+docker network create cde-network
+```
+
+---
+
+## 2. Start Core Infrastructure (Data Mart, Kong API Gateway, Mosquitto MQ)
+
+### 2.1 PostgreSQL Data Mart (`cde-datamart-db`) & MinIO (`cde-minio`)
+```bash
+cd /opt/cde
+docker compose -f datamart/docker-compose.yml up -d datamart-db minio
+
+# Wait until Postgres reports healthy
+docker exec cde-datamart-db pg_isready -U cdeadmin -d cde_datamart
+```
+
+### 2.2 Kong API Gateway (`:8088` Proxy, `:8001` Admin, `:8002` UI) & Redis (`kong-redis`)
+```bash
+cd /opt/cde
+docker compose -f apigw/docker-compose.yml up -d
+
+# Wait until Kong Admin API responds
+curl -sf http://localhost:8001/status | head -c 120; echo ""
+```
+
+### 2.3 Mosquitto MQ (`:1883` TCP, `:9002` WebSockets) & Dynamic Security ACLs
+```bash
+cd /opt/cde
+
+# 1. Initialize Mosquitto Dynamic Security & start cde-mosquitto + Cedalo UI (:8089)
+chmod +x MQ/scripts/*.sh apigw/scripts/*.sh building/scripts/*.sh
+./MQ/scripts/deploy_mq.sh
+
+# 2. Provision Building Power, Hikvision Access & Navori Signage ACLs
+#    (schools/+/power/#, schools/+/access/#, signage/#)
+./MQ/scripts/setup_building_power_acl.sh
+```
+
+> **Verify MQ ACLs:** Check that the output of `setup_building_power_acl.sh` shows **`schools/+/power/#`**, **`schools/+/access/#`**, and **`signage/#`** under both `role-building-power-pub` and `role-dt-power-sub`.
+
+---
+
+## 3. Configure Niagara, Hikvision & Navori (`/opt/cde/building/.env`)
+
+Create `/opt/cde/building/.env` with your production credentials (keep this file gitignored):
+
+```bash
+cat <<'EOF' > /opt/cde/building/.env
+# --- Core Storage & Message Queue ---
+STORAGE_BACKEND=postgres
+DATABASE_URL=postgresql://cdeadmin:cdepassword123@cde-datamart-db:5432/cde_datamart
+MINIO_ENABLED=true
+MINIO_ENDPOINT=http://cde-minio:9000
+MINIO_ACCESS_KEY=cdeadmin
+MINIO_SECRET_KEY=cdepassword123
+REDIS_ENABLED=true
+REDIS_URL=redis://kong-redis:6379/2
+MQTT_ENABLED=true
+MQTT_PUBLISH_ENABLED=true
+MQTT_HOST=cde-mosquitto
+MQTT_PORT=1883
+
+# --- 1. Niagara Power & Fire Monitoring (Inbound Push -> CDE) ---
+# Set NIAGARA_WATCHDOG_ENABLED=true when live 10s heartbeats are active;
+# set false (with 86400s) if Niagara sends change-of-state only or during manual UAT.
+NIAGARA_WATCHDOG_ENABLED=true
+NIAGARA_STALE_THRESHOLD_SECONDS=60
+NIAGARA_WATCHDOG_INTERVAL_SECONDS=15
+
+# --- 2. HikCentral Pro / Hikvision Access Control ---
+# Inbound webhook works immediately. Set HIKVISION_ENABLED=true + HCP URL/AK/SK
+# only when CDE needs outbound calls (remote door control / auto-subscription).
+HIKVISION_ENABLED=false
+HIKVISION_BASE_URL=https://<HIKCENTRAL_SERVER_IP>:443
+HIKVISION_APP_KEY=<YOUR_HCP_APP_KEY>
+HIKVISION_APP_SECRET=<YOUR_HCP_APP_SECRET>
+HIKVISION_USER_ID=admin
+HIKVISION_WEBHOOK_TOKEN=
+HIKVISION_VERIFY_SSL=false
+HIKVISION_DEFAULT_SCHOOL_ID=MOE_BOYS_SCHOOL
+
+# --- 3. Navori QL SaaS Digital Signage (Outbound 60s Pull <- saas.navori.com) ---
+NAVORI_ENABLED=true
+NAVORI_BASE_URL=https://saas.navori.com/navoriservice/api
+NAVORI_LOGIN=poc.moe
+NAVORI_PASSWORD=Pass1234
+NAVORI_POLL_INTERVAL_SECONDS=60
+NAVORI_STALE_CONTACT_MINUTES=15
+NAVORI_ALLOWED_GROUP_IDS=150333
+NAVORI_TIMEZONE=Asia/Riyadh
+NAVORI_VERIFY_SSL=true
+
+# --- 4. Optional CR2 Direct Audit Emission (requires ELK stack below) ---
+CR2_AUDIT_ENABLED=true
+CR2_AUDIT_HOST=cde-logstash
+CR2_AUDIT_PORT=5001
+EOF
+```
+
+---
+
+## 4. Deploy `cde-building-api` & Provision Kong Routes
+
+```bash
+cd /opt/cde
+
+# 1. Apply Postgres DDL (ontology, kg, raw, silver, smart_building) & start cde-building-api (:8095)
+./building/scripts/deploy_building.sh --enable-mqtt
+
+# 2. Provision Kong routes (/v1/niagara, /v1/schools, /v1/hikvision, /v1/signage, /v1/datamart, /v1/kg)
+#    Default X-API-Key: cde-building-power-key-2026 (pass a new key as arg 1 if rotating)
+./apigw/scripts/setup_building_power.sh
+```
+
+### Optional: Open Linux UFW Firewall Ports (LAN / Direct IP Access)
+```bash
+sudo ./apigw/scripts/configure_ufw_kong.sh
+sudo ufw allow 9002/tcp comment "Mosquitto MQTT WebSockets"
+sudo ufw reload
+```
+
+---
+
+## 5. Optional: ELK Stack & CR2 SIEM Forwarding
+
+*(Skip if this server does not need Kibana / CR2 SIEM Kafka forwarding.)*
+
+```bash
+cd /opt/cde
+
+# 1. Verify cr2-ca.pem is a real certificate FILE (not an empty directory!)
+ls -la /opt/cde/connectors/cr2-ca.pem
+
+# 2. Copy CR2 Kafka environment config & start Elasticsearch, Logstash, Kibana
+cp elk/.env.isems-cde elk/.env
+docker compose -f elk/docker-compose.yml up -d
+```
+
+See **[monitor-api-gw-elk-cr2.md](monitor-api-gw-elk-cr2.md)** for attaching the Kong `http-log` plugin and verifying CR2 Kafka delivery.
+
+---
+
+## 6. How to Handle a Different Niagara IP (or New CDE Server IP)
+
+> **At-a-Glance — Who Changes What on a New Server:**
+> - **Niagara (Inbound Webhook):** Changed on the **Niagara side** (point their HTTP POST webhook to the new CDE server IP/domain). No Niagara IP needs to be set inside CDE.
+> - **Hikvision / HikCentral Pro (Inbound Webhook):** Changed on the **HikCentral side** (point `OnEventNotify` to the new CDE server IP/domain). Only set `HIKVISION_BASE_URL` / AK / SK in `/opt/cde/building/.env` if enabling outbound remote door control.
+> - **Navori Signage (Outbound Pull):** Configured **inside CDE** (`/opt/cde/building/.env`: `NAVORI_ENABLED`, `NAVORI_BASE_URL`, `NAVORI_LOGIN`, `NAVORI_PASSWORD`, `NAVORI_ALLOWED_GROUP_IDS`). If switching Navori server or login, update those env vars and restart `cde-building-api`.
+> - **Digital Twin:** Update its CDE REST Base URL and MQ WebSocket URL to the new CDE server.
+
+### Scenario A — Niagara Station (iot2) Has a Different Source IP
+**No configuration change is required inside CDE.**
+- Niagara **pushes inbound** (`POST /v1/niagara/power-status`) to CDE; CDE authenticates using `X-API-Key`, not Niagara's source IP.
+- *Only check:* If you configured a firewall (`ufw`) or cloud Security Group restricting port `8088` / `443` by source IP, add the new Niagara station IP to that allowlist:
+  ```bash
+  sudo ufw allow from <NEW_NIAGARA_IP> to any port 8088 proto tcp comment "Niagara iot2"
+  ```
+
+### Scenario B — Your New CDE Server Has a Different IP / Public Domain
+All CDE containers talk internally via Docker DNS (`cde-datamart-db`, `cde-minio`, `cde-mosquitto`, `cde-building-api`), so **zero internal code changes are needed**. Just point the external systems to the new server IP (or new Cloudflare Tunnel / HTTPS domain):
+
+| External System | Where to Update | New Target Value |
+| :--- | :--- | :--- |
+| **Niagara (iot2)** | HTTP POST push target on Niagara station | `http://<NEW_CDE_IP>:8088/v1/niagara/power-status` *(or `https://<NEW_DOMAIN>/v1/niagara/power-status`)* + `X-API-Key: cde-building-power-key-2026` |
+| **HikCentral Pro** | 1. HCP `OnEventNotify` webhook URL<br>2. *(If outbound door control enabled)* `/opt/cde/building/.env` → `HIKVISION_BASE_URL` | 1. `http://<NEW_CDE_IP>:8088/v1/hikvision/events/MOE_BOYS_SCHOOL` (and `/MOE_GIRLS_SCHOOL`)<br>2. `HIKVISION_BASE_URL=https://<HCP_IP>:443` then restart `cde-building-api` |
+| **Navori QL SaaS** | **No change needed** | CDE pulls outbound from `https://saas.navori.com/navoriservice/api` automatically (just ensure outbound HTTPS port 443 is allowed) |
+| **Digital Twin** | REST Base URL & MQ WebSocket URL | REST: `http://<NEW_CDE_IP>:8088` *(or `https://<NEW_DOMAIN>`)*<br>MQ WS: `ws://<NEW_CDE_IP>:9002` *(or `wss://<NEW_MQ_DOMAIN>:443`)* |
+| **Cloudflare Tunnel *(if used)*** | Cloudflare Zero Trust Tunnel public hostnames | Point HTTPS hostname → `http://localhost:8088` and MQ WSS hostname → `http://localhost:9002` |
+
+---
+
+## 7. Quick Verification Checklist (Run on New Server)
+
+```bash
+API_KEY="cde-building-power-key-2026"
+
+# 1. Health check
+curl -s http://127.0.0.1:8095/health; echo ""
+
+# 2. Niagara Power test (POST combined status + GET read-back)
+curl -s -X POST http://127.0.0.1:8088/v1/niagara/power-status \
+  -H "Content-Type: application/json" -H "X-API-Key: $API_KEY" \
+  -d '{"Boys_School":{"System Status":{"Main_SCECO_Input_L1":"Phase Available","Main_SCECO_Input_L2":"Phase Available","Main_SCECO_Input_L3":"Phase Available","UPS_Output_L1":"Phase Available","UPS_Output_L2":"Phase Available","UPS_Output_L3":"Phase Available","Fire_Alarm_Status":"Normal","Fire_Alarm_Panel_Power_Status":"Power Available"}}}'; echo ""
+curl -s http://127.0.0.1:8088/v1/schools/MOE_BOYS_SCHOOL/power-status -H "X-API-Key: $API_KEY" | head -c 250; echo ""
+
+# 3. Hikvision Access test (POST event + GET door status)
+curl -s -X POST http://127.0.0.1:8088/v1/hikvision/events/MOE_BOYS_SCHOOL \
+  -H "Content-Type: application/json" -H "X-API-Key: $API_KEY" \
+  -d '{"method":"OnEventNotify","params":{"sendTime":"2026-12-22T10:00:00Z","ability":"event_acs","events":[{"eventId":"SMOKE-HIK-001","srcIndex":"7","srcType":"door","srcName":"Door 01","eventType":196893,"status":0,"happenTime":"2026-12-22T10:00:00Z","data":{"cardNo":"18446744073609551872","readerIndexCode":"1","readerName":"Cardreader 01"}}]},"isHistory":0}'; echo ""
+curl -s http://127.0.0.1:8088/v1/hikvision/doors/status -H "X-API-Key: $API_KEY"; echo ""
+
+# 4. Navori Signage live sync & players check
+curl -s -X POST "http://127.0.0.1:8088/v1/signage/sync?force_publish=true" -H "X-API-Key: $API_KEY"; echo ""
+curl -s http://127.0.0.1:8088/v1/signage/players -H "X-API-Key: $API_KEY" | head -c 250; echo ""
+
+# 5. Verify Mosquitto ACLs include power, access & signage
+docker exec cde-mosquitto mosquitto_ctrl -h localhost -p 1883 -u cedalo -P "$(grep '^MQTT_ADMIN_PASSWORD=' MQ/.env | cut -d= -f2)" dynsec getRole role-dt-power-sub
+```

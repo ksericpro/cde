@@ -17,7 +17,9 @@
 
 | Method | Endpoint | Consumer |
 | :---: | :--- | :--- |
-| `POST` | `https://isems-office-cde.somesolutions.xyz/v1/niagara/power-status` | Niagara Power Vendor (10s push) |
+| `POST` | `https://isems-office-cde.somesolutions.xyz/v1/niagara/power-status` | Niagara Power Vendor (Real-Time + Combined `{RealTime}{Alarm}` push) |
+| `GET` | `https://isems-office-cde.somesolutions.xyz/v1/niagara/alarms` | Digital Twin (`D15.1.3` Open Alarm Sources + correlated alarm lifecycles) |
+| `POST` | `https://isems-office-cde.somesolutions.xyz/v1/niagara/alarms/{uuid}/ack` | Digital Twin (`[✓ Acknowledge]` single alarm; `/ack-all` for bulk ack) |
 | `GET` | `https://isems-office-cde.somesolutions.xyz/v1/schools/power-status` | Digital Twin (all schools snapshot) |
 | `GET` | `https://isems-office-cde.somesolutions.xyz/v1/schools/MOE_BOYS_SCHOOL/power-status` | Digital Twin (Boys School snapshot) |
 | `GET` | `https://isems-office-cde.somesolutions.xyz/v1/schools/MOE_GIRLS_SCHOOL/power-status` | Digital Twin (Girls School snapshot) |
@@ -30,10 +32,21 @@
 
 | Method | Endpoint | Consumer |
 | :---: | :--- | :--- |
-| `POST` | `https://isems-office-cde.somesolutions.xyz/v1/hikvision/events` | HikCentral Pro (`OnEventNotify` webhook push) |
+| `POST` | `https://isems-office-cde.somesolutions.xyz/v1/hikvision/events/MOE_BOYS_SCHOOL` | HikCentral Pro (`OnEventNotify` webhook — Boys School; `/MOE_GIRLS_SCHOOL` for Girls School; `/v1/hikvision/events` shared) |
 | `GET` | `https://isems-office-cde.somesolutions.xyz/v1/hikvision/doors/status?school_id=MOE_BOYS_SCHOOL` | Digital Twin (door status snapshot) |
 | `GET` | `https://isems-office-cde.somesolutions.xyz/v1/hikvision/events?school_id=MOE_BOYS_SCHOOL&limit=20` | Digital Twin / Ops (access & alarm history) |
 | `GET` | `https://isems-office-cde.somesolutions.xyz/v1/datamart/hikvision/MOE_BOYS_SCHOOL/summary?granularity=HOURLY` | BI / Ops (Gold access KPIs) |
+
+### Key Navori Digital Signage Endpoints (`D16.1` / `D16.2`)
+
+| Method | Endpoint | Consumer |
+| :---: | :--- | :--- |
+| `GET` | `https://isems-office-cde.somesolutions.xyz/v1/signage/players` | Digital Twin (`D16.1` All Screens KPIs, map pins & inventory) |
+| `GET` | `https://isems-office-cde.somesolutions.xyz/v1/signage/players/{player_id}` | Digital Twin (`D16.2` single-click screen modal + live Navori detail & Riyadh playback) |
+| `GET` | `https://isems-office-cde.somesolutions.xyz/v1/signage/playlists` | Digital Twin (playlist catalog & preview URLs) |
+| `GET` / `POST` | `https://isems-office-cde.somesolutions.xyz/v1/signage/playlists/{playlist_id}/preview` | Digital Twin / Ops (MinIO cached slide preview image) |
+| `POST` | `https://isems-office-cde.somesolutions.xyz/v1/signage/players/{player_id}/trigger` | Digital Twin (guarded `Once` / `Release` playback control) |
+| `POST` | `https://isems-office-cde.somesolutions.xyz/v1/signage/sync` | Ops / DT (force immediate live pull from `saas.navori.com`) |
 
 *(Note: Hitting the bare root `https://isems-office-cde.somesolutions.xyz/` returns Kong's expected `no Route matched with those values.`)*
 
@@ -53,8 +66,8 @@
 
 | Client Username | Password | Access / Topic ACL | Purpose |
 | :--- | :--- | :--- | :--- |
-| **`dt-power-sub`** | `DtPowerSub!2026` | **Subscribe only:** `schools/+/power/#`, `schools/+/access/#` | **Digital Twin** (power & access live snapshots + events) |
-| **`school-power-pub`** | `PowerPub!2026` | **Publish only:** `schools/+/power/#`, `schools/+/access/#` | `cde-building-api` internal publisher |
+| **`dt-power-sub`** | `DtPowerSub!2026` | **Subscribe only:** `schools/+/power/#`, `schools/+/access/#`, `signage/#` | **Digital Twin** (power, access & signage live snapshots + events) |
+| **`school-power-pub`** | `PowerPub!2026` | **Publish only:** `schools/+/power/#`, `schools/+/access/#`, `signage/#` | `cde-building-api` internal publisher |
 | **`cde-building-sub`** | `BuildingSub!2026` | **Subscribe only:** `schools/+/power/+/events` | `cde-building-api` internal subscriber |
 | **`cde-publisher`** | `CdePub!4mT#8nW2xV9kJ6p` | **Publish only:** `cde/#` | Internal CDE / n8n publisher |
 | **`client_alarms`** | `alarmpass123` | **Subscribe only:** `cde/alarms/#` | General alarms subscriber |
