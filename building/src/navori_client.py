@@ -160,7 +160,7 @@ class NavoriClient:
     ) -> dict[str, Any]:
         s_dt, e_dt = riyadh_today_bounds(self.settings.navori_timezone)
         body = {
-            "PlayerId": int(player_id),
+            "PlayerIdList": [int(player_id)],
             "StartDate": start_date or s_dt,
             "EndDate": end_date or e_dt,
         }
@@ -174,11 +174,10 @@ class NavoriClient:
         playlist_id: int | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
-            "PlayerId": int(player_id),
-            "PlayerIds": [int(player_id)],
-            "TriggerOption": action,
-            "Action": action,
+            "PlayerIdList": [int(player_id)],
+            "Option": action,
+            "PlaylistIdList": [int(playlist_id)] if playlist_id is not None else [],
+            "MediaIdList": [],
+            "TemplateIdList": [],
         }
-        if playlist_id is not None:
-            body["PlaylistId"] = int(playlist_id)
         return await self._post_auth("TriggerContent", body)

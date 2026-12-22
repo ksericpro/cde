@@ -44,6 +44,8 @@ def test_navori_dotnet_minvalue_gps_and_riyadh_window() -> None:
     assert valid_dt is not None and valid_dt.year == 2026
 
     assert extract_gps({"Latitude": 24.7136, "Longitude": 46.6753}) == (24.7136, 46.6753, True)
+    assert extract_gps({"Address": "24.7136, 46.6753"}) == (24.7136, 46.6753, True)
+    assert extract_gps({"Address": "King Fahd Rd, Riyadh"}) == (None, None, False)
     assert extract_gps({"Latitude": 0, "Longitude": 0}) == (None, None, False)
     assert extract_gps({}) == (None, None, False)
 

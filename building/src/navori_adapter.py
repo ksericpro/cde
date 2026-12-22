@@ -18,6 +18,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -92,6 +93,15 @@ def extract_gps(raw_player: dict[str, Any]) -> tuple[float | None, float | None,
         loc = raw_player["Location"]
         lat = lat if lat is not None else _parse_coord(loc.get("Latitude") or loc.get("Lat") or loc.get("latitude"))
         lon = lon if lon is not None else _parse_coord(loc.get("Longitude") or loc.get("Lng") or loc.get("longitude"))
+
+    # Fallback: parse "lat, lon" entered in Navori General -> Address / Address1 (e.g. "24.7136, 46.6753")
+    if lat is None or lon is None:
+        addr = raw_player.get("Address") or raw_player.get("Address1") or raw_player.get("address")
+        if isinstance(addr, str):
+            m = re.match(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$", addr)
+            if m:
+                lat = _parse_coord(m.group(1))
+                lon = _parse_coord(m.group(2))
 
     if lat is None or lon is None or (lat == 0.0 and lon == 0.0):
         return None, None, False
@@ -787,7 +797,8 @@ class NavoriSignageService:
             }
         raw = await self.client.get_reporting_details(player_id, start_date=start_s, end_date=end_s)
         entries = (
-            raw.get("ReportList")
+            raw.get("ReportingDetailList")
+            or raw.get("ReportList")
             or raw.get("ReportingDetails")
             or raw.get("Data")
             or raw.get("Items")
@@ -799,6 +810,7 @@ class NavoriSignageService:
             "window_start": start_s,
             "window_end": end_s,
             "source": "live_navori",
+            "navori_status": raw.get("Status"),
             "count": len(entries) if isinstance(entries, list) else 0,
             "entries": entries,
         }
@@ -872,6 +884,11 @@ class NavoriSignageService:
                 action=action,
                 playlist_id=playlist_id,
             )
+            nav_status = str(navori_resp.get("Status") or "").upper()
+            if nav_status and nav_status != "SUCCESS":
+                raise RuntimeError(
+                    f"Navori TriggerContent({action}) rejected for player={pid}: {navori_resp}"
+                )
 
         ts = datetime.now(timezone.utc)
         self._seq += 1
