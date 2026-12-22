@@ -2,7 +2,9 @@
 
 Simple developer guide for the **3rd-Party Digital Twin** team to connect to the **Common Data Environment (CDE)** for **Niagara Power & Fire (`D15.1`–`D15.5`)**, **Navori Digital Signage (`D16.1`–`D16.2`)**, and **HikCentral Pro Access Control**.
 
-> **Working Reference Example Included:** Open [`power_digital_twin_simulator.html`](power_digital_twin_simulator.html) directly in Chrome/Edge (no build step required). It connects live to Production CDE via **REST (`HTTPS`)** + **Mosquitto WebSockets (`WSS :443`)** and implements all three verticals in a single standalone HTML/JS file you can copy from directly.
+> **Working Reference Examples Included:**
+> - **Power, Access & Signage All-in-One:** Open [`power_digital_twin_simulator.html`](power_digital_twin_simulator.html) in Chrome/Edge.
+> - **Dedicated Signage Live Map & Click-to-Inspect Twin:** Open [`signage_digital_twin_simulator.html`](signage_digital_twin_simulator.html) in Chrome/Edge — plots all GPS-pinned Navori players on a dark interactive map, lists unpinned screens, renders authenticated MinIO slide previews (`NO SIGNAL` when offline), and opens the full `D16.2` screen modal (`GET /v1/signage/players/{id}`) on click.
 
 ---
 
@@ -63,6 +65,10 @@ School IDs: `MOE_BOYS_SCHOOL`, `MOE_GIRLS_SCHOOL`
 | `POST` | `/v1/signage/players/{player_id}/trigger` | Guarded playback control: `{"action":"Once","playlist_id":278381,"operator":"dt-op"}` or `{"action":"Release"}` → returns `"status":"command_accepted"` |
 | `POST` | `/v1/signage/players/{player_id}/ack-alert` | Local Digital Twin alert ack (`{"acked_by":"dt-op","note":"..."}`; stored in CDE only, not pushed to Navori) |
 
+> **Recommended Signage UI Flow (Never call Navori directly):**
+> - **All Screens map/table:** Render from MQ `signage/status` + initial `GET /v1/signage/players` (served from CDE cache — no polling needed).
+> - **When user clicks a screen pin/row:** Call **`GET /v1/signage/players/{player_id}`**. Behind the scenes, CDE queries Navori SaaS live (`GetPlayersById` + today's `GetReportingDetails` in `Asia/Riyadh`, falling back to cache if Navori is unreachable) and returns the full modal payload (`screen_card`, `playlist_loop`, `live_alerts`, `today_alert_messages`, `playback_today`) in one response.
+
 ### 3.3 HikCentral Pro Access Control
 
 | Method | Endpoint | Purpose / UI Binding |
@@ -114,6 +120,13 @@ client.on("message", (topic, buf) => {
   if (topic === "signage/status")       console.log("Signage fleet:", payload.total_count, "online:", payload.online_count);
   if (topic.endsWith("/access/status")) console.log("Access doors:", payload.school_id, payload.doors);
 });
+
+// 3. On-click handler when user selects a signage player in the Digital Twin
+async function onClickSignagePlayer(playerId) {
+  const detail = await fetch(`${API_BASE}/v1/signage/players/${playerId}`, { headers: HEADERS }).then(r => r.json());
+  console.log("Screen modal:", detail.screen_card, detail.playlist_loop, detail.live_alerts, detail.playback_today);
+  return detail;
+}
 
 bootFromCde();
 ```

@@ -2,7 +2,7 @@
 
 Concise implementation and integration guide for **Navori QL SaaS** (`QL API v2.25.0.0`) inside CDE — covering the pull poller, Navori dashboard setup, all 8 verified Navori API calls, and the **Digital Twin REST + MQ (`D16.1` / `D16.2`)** contract.
 
-*References:* [`Navori Info.md`](Navori%20Info.md), [`MOE-Navori-API-Summary-EN.html`](MOE-Navori-API-Summary-EN.html), [`Navori-map.jpeg`](Navori-map.jpeg), [`Navori-player.jpeg`](Navori-player.jpeg), [`navori-player-details.jpg`](navori-player-details.jpg)
+*References:* [`Navori Info.md`](Navori%20Info.md), [`MOE-Navori-API-Summary-EN.html`](MOE-Navori-API-Summary-EN.html), [`Navori-map.jpeg`](Navori-map.jpeg), [`Navori-player.jpeg`](Navori-player.jpeg), [`navori-player-details.jpg`](navori-player-details.jpg), [`signage_digital_twin_simulator.html`](signage_digital_twin_simulator.html)
 
 ![Navori QL Digital Signage Pipeline](../../presentation/11.NavoriQL%20Digital%20Signage%20Pipeline.png)
 

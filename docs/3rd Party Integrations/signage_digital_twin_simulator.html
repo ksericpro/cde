@@ -1,0 +1,995 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MoE Navori Digital Signage — Live Map &amp; Digital Twin (D16.1 / D16.2)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    :root {
+      --bg-0: #060b16;
+      --bg-1: #0b1222;
+      --bg-2: #111b30;
+      --border: rgba(148, 163, 184, 0.16);
+      --text-0: #f8fafc;
+      --text-1: #cbd5e1;
+      --text-2: #94a3b8;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --cyan: #38bdf8;
+      --slate: #64748b;
+      --font-ui: "Outfit", system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--font-ui);
+      color: var(--text-0);
+      background:
+        radial-gradient(1000px 540px at 10% -10%, rgba(56, 189, 248, 0.14), transparent 60%),
+        radial-gradient(820px 500px at 90% -10%, rgba(16, 185, 129, 0.10), transparent 55%),
+        var(--bg-0);
+    }
+    .shell { max-width: 1460px; margin: 0 auto; padding: 18px 20px 32px; }
+
+    /* Top Header */
+    .topbar {
+      display: flex; flex-wrap: wrap; gap: 12px;
+      align-items: center; justify-content: space-between;
+      padding: 14px 18px; border-radius: 14px;
+      background: rgba(11, 18, 34, 0.88);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(12px);
+      margin-bottom: 14px;
+    }
+    .brand h1 { margin: 0; font-size: 1.25rem; font-weight: 700; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .brand p { margin: 3px 0 0; font-size: 0.8rem; color: var(--text-2); }
+    .status-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px;
+      font-size: 0.72rem; font-weight: 600; font-family: var(--font-mono);
+      border: 1px solid var(--border); background: rgba(15, 23, 42, 0.75);
+      color: var(--text-1); white-space: nowrap;
+    }
+    .pill-green { color: #6ee7b7; border-color: rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.14); }
+    .pill-amber { color: #fcd34d; border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.14); }
+    .pill-red   { color: #fca5a5; border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.16); }
+    .pill-cyan  { color: #7dd3fc; border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.14); }
+    .pill-slate { color: #cbd5e1; border-color: rgba(100, 116, 139, 0.45); background: rgba(100, 116, 139, 0.18); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--slate); display: inline-block; }
+    .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot.warn { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+    .dot.err { background: var(--red); box-shadow: 0 0 8px var(--red); }
+
+    /* Controls Bar */
+    .controls {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
+      padding: 10px 14px; border-radius: 12px;
+      background: rgba(11, 18, 34, 0.72); border: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+    .ctrl-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .btn {
+      padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: rgba(30, 41, 59, 0.78); color: var(--text-0);
+      font-family: var(--font-ui); font-size: 0.78rem; font-weight: 600;
+      cursor: pointer; transition: all 0.14s ease;
+    }
+    .btn:hover:not(:disabled) { background: rgba(51, 65, 85, 0.95); border-color: rgba(148, 163, 184, 0.4); }
+    .btn:disabled { opacity: 0.42; cursor: not-allowed; }
+    .btn-primary { background: linear-gradient(135deg, #0284c7, #0ea5e9); border-color: rgba(56, 189, 248, 0.55); }
+    .btn-emerald { background: rgba(16, 185, 129, 0.2); border-color: rgba(16, 185, 129, 0.5); color: #6ee7b7; }
+    .btn-amber   { background: rgba(245, 158, 11, 0.2); border-color: rgba(245, 158, 11, 0.5); color: #fcd34d; }
+    .btn-active  { background: rgba(56, 189, 248, 0.22); border-color: rgba(56, 189, 248, 0.65); color: #e0f2fe; }
+    .input-sm {
+      background: rgba(2, 6, 23, 0.75); color: var(--text-0);
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 6px 9px; font-family: var(--font-mono); font-size: 0.74rem;
+    }
+
+    /* D16.1.1 KPI Strip */
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(4, minmax(160px, 1fr)); gap: 12px;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 820px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+    .kpi-card {
+      padding: 14px 16px; border-radius: 12px;
+      background: rgba(17, 27, 48, 0.85); border: 1px solid var(--border);
+    }
+    .kpi-label { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; color: var(--text-2); text-transform: uppercase; }
+    .kpi-val { font-size: 1.85rem; font-weight: 800; margin-top: 4px; display: flex; align-items: baseline; gap: 10px; }
+    .kpi-sub { font-size: 0.74rem; color: var(--text-2); font-family: var(--font-mono); margin-top: 2px; }
+
+    /* Main Split: Map (left) + Screens Grid & Table (right) */
+    .main-grid {
+      display: grid; grid-template-columns: 1.08fr 1fr; gap: 14px;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 1080px) { .main-grid { grid-template-columns: 1fr; } }
+    .panel {
+      border-radius: 14px; background: rgba(11, 18, 34, 0.86);
+      border: 1px solid var(--border); padding: 14px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .panel-head {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .panel-head h2 { margin: 0; font-size: 0.96rem; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    #signageMap {
+      width: 100%; height: 470px; border-radius: 10px;
+      border: 1px solid var(--border); background: #070d19; z-index: 1;
+    }
+
+    /* Floor Tabs */
+    .floor-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+
+    /* On the Screens Preview Grid (D16.1.2) */
+    .preview-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 10px;
+    }
+    .tile {
+      border-radius: 10px; background: rgba(2, 6, 23, 0.78);
+      border: 1px solid var(--border); overflow: hidden;
+      cursor: pointer; transition: transform 0.14s ease, border-color 0.14s ease;
+    }
+    .tile:hover { transform: translateY(-2px); border-color: rgba(56, 189, 248, 0.65); }
+    .tile.tile-alert { border-color: rgba(239, 68, 68, 0.6); }
+    .tile-screen {
+      position: relative; height: 98px; background: #020617;
+      display: flex; align-items: center; justify-content: center;
+      overflow: hidden;
+    }
+    .tile-screen img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .no-signal {
+      font-family: var(--font-mono); font-size: 0.72rem; letter-spacing: 0.08em;
+      color: #f87171; background: rgba(239, 68, 68, 0.08);
+      padding: 5px 10px; border-radius: 6px; border: 1px dashed rgba(239, 68, 68, 0.35);
+    }
+    .no-prev {
+      font-family: var(--font-mono); font-size: 0.7rem; color: #7dd3fc;
+      text-align: center; padding: 6px 10px;
+    }
+    .tile-badge {
+      position: absolute; top: 6px; left: 6px;
+      font-family: var(--font-mono); font-size: 0.65rem; font-weight: 700;
+      padding: 2px 6px; border-radius: 5px;
+      background: rgba(2, 6, 23, 0.85); border: 1px solid var(--border);
+    }
+    .tile-meta { padding: 8px 10px; }
+    .tile-title { font-size: 0.8rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tile-sub { font-size: 0.7rem; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+
+    /* Players Table */
+    .table-wrap { overflow-x: auto; max-height: 260px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
+    th {
+      position: sticky; top: 0; background: #0f172a; color: var(--text-2);
+      text-align: left; padding: 8px 10px; font-size: 0.7rem; text-transform: uppercase;
+      letter-spacing: 0.05em; border-bottom: 1px solid var(--border);
+    }
+    td { padding: 8px 10px; border-bottom: 1px solid rgba(148, 163, 184, 0.1); vertical-align: middle; }
+    tbody tr { cursor: pointer; transition: background 0.12s; }
+    tbody tr:hover { background: rgba(56, 189, 248, 0.1); }
+
+    /* Single-Click Screen Modal (D16.2.1 - D16.2.4) */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(2, 6, 23, 0.76);
+      backdrop-filter: blur(6px); z-index: 9999;
+      display: none; align-items: center; justify-content: center; padding: 18px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: min(1080px, 100%); max-height: 92vh; overflow-y: auto;
+      border-radius: 16px; background: #0b1222;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+      padding: 18px 20px;
+    }
+    .modal-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding-bottom: 12px; border-bottom: 1px solid var(--border); margin-bottom: 14px;
+    }
+    .modal-grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; }
+    @media (max-width: 860px) { .modal-grid { grid-template-columns: 1fr; } }
+    .modal-box {
+      border-radius: 12px; background: rgba(2, 6, 23, 0.72);
+      border: 1px solid var(--border); padding: 12px 14px;
+    }
+    .modal-box-title {
+      font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em;
+      color: var(--text-2); text-transform: uppercase; margin-bottom: 8px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .screen-stage {
+      min-height: 280px; border-radius: 10px; background: #020617;
+      border: 1px solid var(--border); overflow: hidden;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      position: relative;
+    }
+    .screen-stage img { width: 100%; max-height: 360px; object-fit: contain; display: block; }
+    .kv-row {
+      display: flex; justify-content: space-between; gap: 12px;
+      padding: 5px 0; border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+      font-size: 0.8rem;
+    }
+    .kv-row:last-child { border-bottom: none; }
+    .kv-k { color: var(--text-2); }
+    .kv-v { color: var(--text-0); font-weight: 600; text-align: right; }
+
+    /* Live Event Log */
+    .log-box {
+      font-family: var(--font-mono); font-size: 0.73rem;
+      max-height: 155px; overflow-y: auto;
+      background: rgba(2, 6, 23, 0.85); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 12px; color: var(--text-1);
+    }
+    .log-line { margin: 2px 0; white-space: pre-wrap; word-break: break-word; }
+
+    /* Custom Leaflet Pin */
+    .pin-marker {
+      display: flex; align-items: center; gap: 5px;
+      padding: 4px 8px; border-radius: 999px;
+      font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+      color: #f8fafc; background: #0f172a;
+      border: 2px solid #10b981; box-shadow: 0 4px 14px rgba(0,0,0,0.6);
+      white-space: nowrap;
+    }
+    .pin-marker.pin-alert { border-color: #ef4444; background: #450a0a; }
+    .pin-marker.pin-off   { border-color: #64748b; background: #1e293b; color: #cbd5e1; }
+    .leaflet-popup-content-wrapper { background: #0f172a; color: #f8fafc; border: 1px solid rgba(56,189,248,0.4); }
+    .leaflet-popup-tip { background: #0f172a; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <!-- Header -->
+    <header class="topbar">
+      <div class="brand">
+        <h1>
+          Navori QL Digital Signage — Live Map &amp; Digital Twin
+          <span class="pill pill-cyan">D16.1 / D16.2</span>
+        </h1>
+        <p>Click any map pin, screen tile, or table row to call <code>GET /v1/signage/players/{id}</code> live via CDE · Real-time updates via MQ WSS <code>signage/#</code></p>
+      </div>
+      <div class="status-row">
+        <span class="pill" id="restBadge"><span class="dot" id="restDot"></span> REST: Idle</span>
+        <span class="pill" id="mqBadge"><span class="dot" id="mqDot"></span> MQ WSS: Idle</span>
+      </div>
+    </header>
+
+    <!-- Controls -->
+    <section class="controls">
+      <div class="ctrl-group">
+        <button class="btn" id="btnProd" onclick="applyPreset('prod', true)">Production (Cloudflare)</button>
+        <button class="btn" id="btnLocal" onclick="applyPreset('local', true)">Local Kong (:8088)</button>
+        <button class="btn" id="btnDirect" onclick="applyPreset('direct', true)">Direct API (:8095)</button>
+        <input class="input-sm" id="apiBaseUrl" style="width:270px" placeholder="CDE API Base URL" />
+        <input class="input-sm" id="apiKey" style="width:205px" placeholder="X-API-Key" />
+        <input class="input-sm" id="mqUrl" style="width:265px" placeholder="MQ WSS URL" />
+      </div>
+      <div class="ctrl-group">
+        <button class="btn" onclick="connectAll()">Reconnect</button>
+        <button class="btn btn-primary" onclick="syncLiveNavori()">Sync Live Navori</button>
+        <button class="btn btn-emerald" onclick="simulateDemoFleet()">Simulate 6-Screen Map Demo</button>
+      </div>
+    </section>
+
+    <!-- D16.1.1 KPI Strip -->
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Screens (Total)</div>
+        <div class="kpi-val" id="kpiTotal">0</div>
+        <div class="kpi-sub" id="kpiMappedSub">0 mapped · 0 no pin</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Online</div>
+        <div class="kpi-val" style="color:#34d399;" id="kpiOnline">0</div>
+        <div class="kpi-sub" id="kpiOfflineSub">0 offline</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Showing an Alert</div>
+        <div class="kpi-val" style="color:#f87171;" id="kpiAlert">0</div>
+        <div class="kpi-sub">Active player alerts</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Routine Content</div>
+        <div class="kpi-val" style="color:#38bdf8;" id="kpiRoutine">0</div>
+        <div class="kpi-sub" id="kpiPlaylistSub">0 playlists cached</div>
+      </div>
+    </section>
+
+    <!-- Main Split: Interactive Map + All Screens Grid & Table -->
+    <section class="main-grid">
+      <!-- Left: Interactive Map -->
+      <div class="panel">
+        <div class="panel-head">
+          <h2>
+            Live Signage Map
+            <span class="pill pill-green" id="mapPinCount">0 PINS</span>
+            <span class="pill pill-slate" id="mapNoPinCount">0 NO PIN</span>
+          </h2>
+          <div class="ctrl-group">
+            <div class="floor-tabs" id="floorTabs"></div>
+            <button class="btn" onclick="fitMapToPins()">Fit All Pins</button>
+          </div>
+        </div>
+        <div id="signageMap"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:0.75rem;color:var(--text-2);">
+          <span>Click any pin to open Screen Detail (<code>GET /v1/signage/players/{id}</code>).</span>
+          <span id="noPinHint"></span>
+        </div>
+      </div>
+
+      <!-- Right: On the Screens Preview Tiles + Player Table -->
+      <div class="panel">
+        <div class="panel-head">
+          <h2>On the Screens <span class="pill pill-cyan" id="visibleCountPill">0 shown</span></h2>
+          <span style="font-size:0.74rem;color:var(--text-2);" id="lastSyncLabel">Waiting for CDE...</span>
+        </div>
+
+        <div class="preview-grid" id="previewGrid"></div>
+
+        <div class="panel-head" style="margin-top:4px;">
+          <h2 style="font-size:0.86rem;">All Players Inventory</h2>
+          <span style="font-size:0.72rem;color:var(--text-2);">Click any row to inspect</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ID / Code</th>
+                <th>Screen</th>
+                <th>Floor / GPS</th>
+                <th>State</th>
+                <th>Now Showing</th>
+              </tr>
+            </thead>
+            <tbody id="playersTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Event Stream -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2 style="font-size:0.88rem;">Live CDE Event Stream (REST + MQ WSS <code>signage/#</code>)</h2>
+        <button class="btn" onclick="document.getElementById('eventLog').innerHTML=''">Clear Log</button>
+      </div>
+      <div class="log-box" id="eventLog"></div>
+    </section>
+  </div>
+
+  <!-- Single-Click Screen Detail Modal (D16.2.1 - D16.2.4) -->
+  <div class="modal-backdrop" id="detailModalBackdrop" onclick="if(event.target===this) closeDetailModal()">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h2 style="margin:0;font-size:1.12rem;display:flex;align-items:center;gap:10px;flex-wrap:wrap;" id="modalTitle">
+            Screen Detail
+          </h2>
+          <div style="font-size:0.76rem;color:var(--text-2);margin-top:2px;" id="modalSubtitle"></div>
+        </div>
+        <div class="ctrl-group">
+          <button class="btn" id="modalRefreshBtn" onclick="refreshCurrentModal()">Refresh Live</button>
+          <button class="btn" onclick="closeDetailModal()">Close ✕</button>
+        </div>
+      </div>
+
+      <div class="modal-grid">
+        <!-- Box 1: ON THE SCREEN NOW -->
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div class="modal-box">
+            <div class="modal-box-title">
+              <span>① ON THE SCREEN NOW (D16.2.1)</span>
+              <span class="pill pill-cyan" id="modalPreviewTag">Preview</span>
+            </div>
+            <div class="screen-stage" id="modalStage"></div>
+          </div>
+
+          <!-- Guarded Playback Control -->
+          <div class="modal-box">
+            <div class="modal-box-title">
+              <span>PLAYBACK CONTROL (TriggerContent — Guarded)</span>
+              <span id="modalTriggerBadge" class="pill pill-slate">TriggerAddon</span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <select id="modalPlaylistSelect" class="input-sm" style="flex:1;min-width:220px;"></select>
+              <button class="btn btn-emerald" id="btnTriggerOnce" onclick="triggerFromModal('Once', false)">Trigger Once</button>
+              <button class="btn btn-amber" id="btnTriggerRelease" onclick="triggerFromModal('Release', false)">Release</button>
+              <button class="btn" id="btnTriggerSim" onclick="triggerFromModal('Once', true)">Dry-Run (Sim)</button>
+            </div>
+            <div id="modalTriggerMsg" style="font-size:0.74rem;color:var(--text-2);margin-top:8px;font-family:var(--font-mono);"></div>
+          </div>
+        </div>
+
+        <!-- Boxes 2, 3, 4 & Alerts -->
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div class="modal-box">
+            <div class="modal-box-title">
+              <span>② &amp; ③ SCREEN STATE (D16.2.2)</span>
+              <span id="modalSourcePill" class="pill pill-slate">—</span>
+            </div>
+            <div id="modalScreenKv"></div>
+          </div>
+
+          <div class="modal-box">
+            <div class="modal-box-title">
+              <span>④ PLAYLIST LOOP (D16.2.3)</span>
+              <span id="modalLoopCount" class="pill pill-slate">0 items</span>
+            </div>
+            <div id="modalPlaylistLoop" style="max-height:175px;overflow-y:auto;"></div>
+          </div>
+
+          <div class="modal-box">
+            <div class="modal-box-title">
+              <span>ALERT MESSAGES &amp; RIYADH PLAYBACK TODAY (D16.2.4)</span>
+              <button class="btn" onclick="ackFromModal()">Ack Local</button>
+            </div>
+            <div id="modalAlertsArea" style="font-size:0.78rem;color:var(--text-1);"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const MQ_USER = "dt-power-sub";
+    const MQ_PASS = "DtPowerSub!2026";
+
+    let map = null;
+    let markersLayer = null;
+    let markersByPlayerId = new Map();
+    let mqttClient = null;
+    let fleet = { total_count: 0, online_count: 0, offline_count: 0, showing_alert_count: 0, routine_content_count: 0, mapped_count: 0, unmapped_count: 0, floors: [], players: [] };
+    let playlists = [];
+    let selectedFloor = "All";
+    let openModalPlayerId = null;
+    let previewBlobCache = new Map(); // url -> objectUrl
+
+    const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+
+    function logEvent(tag, msg) {
+      const el = document.getElementById("eventLog");
+      const ts = new Date().toISOString().slice(11, 19) + "Z";
+      const line = document.createElement("div");
+      line.className = "log-line";
+      line.innerHTML = `<span style="color:#64748b">[${ts}]</span> <span style="color:#38bdf8;font-weight:700">[${esc(tag)}]</span> ${esc(msg)}`;
+      el.prepend(line);
+      while (el.children.length > 80) el.removeChild(el.lastChild);
+    }
+
+    function setBadge(kind, state, text) {
+      const badge = document.getElementById(kind + "Badge");
+      const dot = document.getElementById(kind + "Dot");
+      dot.className = "dot " + (state === "ok" ? "ok" : state === "warn" ? "warn" : state === "err" ? "err" : "");
+      badge.innerHTML = `<span class="${dot.className}" id="${kind}Dot"></span> ${esc(text)}`;
+    }
+
+    function getBaseUrl() { return document.getElementById("apiBaseUrl").value.trim().replace(/\/+$/, ""); }
+    function getHeaders(json = false) {
+      const h = {};
+      const key = document.getElementById("apiKey").value.trim();
+      if (key) h["X-API-Key"] = key;
+      if (json) h["Content-Type"] = "application/json";
+      return h;
+    }
+
+    // Fetch protected MinIO preview via X-API-Key and cache as Blob URL for <img> tags
+    async function resolvePreviewImg(previewPath) {
+      if (!previewPath) return null;
+      const fullUrl = previewPath.startsWith("http") ? previewPath : `${getBaseUrl()}${previewPath}`;
+      if (previewBlobCache.has(fullUrl)) return previewBlobCache.get(fullUrl);
+      try {
+        const resp = await fetch(fullUrl, { headers: getHeaders(false) });
+        if (!resp.ok) return null;
+        const blob = await resp.blob();
+        const objUrl = URL.createObjectURL(blob);
+        previewBlobCache.set(fullUrl, objUrl);
+        return objUrl;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function initMap() {
+      map = L.map("signageMap", { zoomControl: true }).setView([24.7136, 46.6753], 12);
+      L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
+        attribution: "&copy; OpenStreetMap &copy; CARTO",
+        maxZoom: 20,
+      }).addTo(map);
+      markersLayer = L.layerGroup().addTo(map);
+    }
+
+    function applyPreset(name, autoConnect = true) {
+      ["btnProd", "btnLocal", "btnDirect"].forEach(id => document.getElementById(id).classList.remove("btn-active"));
+      previewBlobCache.clear();
+      if (name === "prod") {
+        document.getElementById("btnProd").classList.add("btn-active");
+        document.getElementById("apiBaseUrl").value = "https://isems-office-cde.somesolutions.xyz";
+        document.getElementById("apiKey").value = "cde-building-power-key-2026";
+        document.getElementById("mqUrl").value = "wss://isems-office-cde-mq.somesolutions.xyz:443";
+      } else if (name === "local") {
+        document.getElementById("btnLocal").classList.add("btn-active");
+        document.getElementById("apiBaseUrl").value = "http://localhost:8088";
+        document.getElementById("apiKey").value = "cde-building-power-key-2026";
+        document.getElementById("mqUrl").value = "ws://127.0.0.1:9002";
+      } else {
+        document.getElementById("btnDirect").classList.add("btn-active");
+        document.getElementById("apiBaseUrl").value = "http://localhost:8095";
+        document.getElementById("apiKey").value = "";
+        document.getElementById("mqUrl").value = "ws://127.0.0.1:9002";
+      }
+      logEvent("SYS", `Preset set to '${name}'.`);
+      if (autoConnect) connectAll();
+    }
+
+    async function fetchFleetAndPlaylists(reason = "sync") {
+      setBadge("rest", "warn", "REST: Loading...");
+      try {
+        const [flResp, plResp] = await Promise.all([
+          fetch(`${getBaseUrl()}/v1/signage/players`, { headers: getHeaders(false) }),
+          fetch(`${getBaseUrl()}/v1/signage/playlists`, { headers: getHeaders(false) }),
+        ]);
+        if (!flResp.ok) throw new Error(`GET /v1/signage/players HTTP ${flResp.status}`);
+        fleet = await flResp.json();
+        if (plResp.ok) {
+          const plData = await plResp.json();
+          playlists = plData.playlists || [];
+        }
+        setBadge("rest", "ok", `REST: Synced (${new Date().toISOString().slice(11, 19)}Z)`);
+        document.getElementById("lastSyncLabel").textContent = `Updated via REST (${reason}) · ${fleet.updated_at || ""}`;
+        renderAll();
+        fitMapToPins();
+        logEvent("REST", `Loaded ${fleet.total_count} player(s) (${fleet.mapped_count} pinned, ${fleet.unmapped_count} no-pin), ${playlists.length} playlist(s).`);
+      } catch (err) {
+        setBadge("rest", "err", "REST: Error");
+        logEvent("ERR", err.message);
+      }
+    }
+
+    function connectMq() {
+      if (mqttClient) { try { mqttClient.end(true); } catch (_) {} mqttClient = null; }
+      const url = document.getElementById("mqUrl").value.trim();
+      setBadge("mq", "warn", "MQ WSS: Connecting...");
+      mqttClient = mqtt.connect(url, {
+        username: MQ_USER,
+        password: MQ_PASS,
+        keepalive: 45,
+        reconnectPeriod: 3000,
+        connectTimeout: 8000,
+        clientId: `cde-signage-map-${Math.random().toString(16).slice(2, 8)}`,
+      });
+      mqttClient.on("connect", () => {
+        setBadge("mq", "ok", "MQ WSS: Connected");
+        mqttClient.subscribe(["signage/#"], { qos: 1 });
+        logEvent("MQ", `Connected to ${url} -> subscribed to signage/#`);
+      });
+      mqttClient.on("reconnect", () => setBadge("mq", "warn", "MQ WSS: Reconnecting..."));
+      mqttClient.on("error", (e) => { setBadge("mq", "err", "MQ WSS: Error"); logEvent("ERR", `MQ: ${e.message}`); });
+      mqttClient.on("message", (topic, buf, pkt) => {
+        try {
+          const msg = JSON.parse(buf.toString("utf-8"));
+          const ret = pkt?.retain ? " [RETAINED]" : "";
+          if (topic === "signage/status") {
+            fleet = msg;
+            document.getElementById("lastSyncLabel").textContent = `Live MQ push${ret} · ${msg.updated_at || ""}`;
+            renderAll();
+            if (openModalPlayerId !== null) openPlayerDetail(openModalPlayerId, false);
+            logEvent("MQ", `signage/status${ret} -> total=${msg.total_count}, online=${msg.online_count}, mapped=${msg.mapped_count}`);
+          } else if (topic === "signage/playlists") {
+            playlists = msg.playlists || [];
+            previewBlobCache.clear();
+            renderAll();
+            logEvent("MQ", `signage/playlists${ret} -> ${msg.count} playlists`);
+          } else if (topic.startsWith("signage/players/")) {
+            logEvent("MQ-EVT", `${topic} -> [${msg.event_type}] ${msg.message}`);
+          }
+        } catch (err) {
+          logEvent("ERR", `MQ parse error on ${topic}: ${err.message}`);
+        }
+      });
+    }
+
+    function connectAll() {
+      fetchFleetAndPlaylists("boot");
+      connectMq();
+    }
+
+    function getFilteredPlayers() {
+      const all = fleet.players || [];
+      if (selectedFloor === "All") return all;
+      if (selectedFloor === "No Pin") return all.filter(p => !p.has_coordinates);
+      return all.filter(p => (p.lld_metadata?.floor || "").toLowerCase() === selectedFloor.toLowerCase());
+    }
+
+    function renderAll() {
+      // KPIs (D16.1.1)
+      document.getElementById("kpiTotal").textContent = fleet.total_count ?? 0;
+      document.getElementById("kpiMappedSub").textContent = `${fleet.mapped_count ?? 0} mapped · ${fleet.unmapped_count ?? 0} no pin`;
+      document.getElementById("kpiOnline").textContent = fleet.online_count ?? 0;
+      document.getElementById("kpiOfflineSub").textContent = `${fleet.offline_count ?? 0} offline`;
+      document.getElementById("kpiAlert").textContent = fleet.showing_alert_count ?? 0;
+      document.getElementById("kpiRoutine").textContent = fleet.routine_content_count ?? 0;
+      document.getElementById("kpiPlaylistSub").textContent = `${playlists.length} playlists cached`;
+
+      // Floor filter tabs
+      const floorSet = ["All", ...(fleet.floors || [])];
+      if ((fleet.unmapped_count || 0) > 0) floorSet.push("No Pin");
+      if (!floorSet.includes(selectedFloor)) selectedFloor = "All";
+      document.getElementById("floorTabs").innerHTML = floorSet.map(fl =>
+        `<button class="btn ${selectedFloor === fl ? 'btn-active' : ''}" onclick="setFloor('${esc(fl)}')">${esc(fl)}</button>`
+      ).join("");
+
+      const visible = getFilteredPlayers();
+      document.getElementById("visibleCountPill").textContent = `${visible.length} shown`;
+
+      renderMapMarkers(visible);
+      renderPreviewTiles(visible);
+      renderTable(visible);
+    }
+
+    function setFloor(fl) {
+      selectedFloor = fl;
+      renderAll();
+      fitMapToPins();
+    }
+
+    function renderMapMarkers(players) {
+      markersLayer.clearLayers();
+      markersByPlayerId.clear();
+      let pinned = 0;
+      let noPin = 0;
+
+      players.forEach(p => {
+        if (!p.has_coordinates || p.latitude == null || p.longitude == null) {
+          noPin++;
+          return;
+        }
+        pinned++;
+        const isOnline = p.connectivity_status === "ONLINE" || p.connectivity_status === "ALERT";
+        const cls = p.showing_alert ? "pin-alert" : isOnline ? "" : "pin-off";
+        const dotColor = p.showing_alert ? "#ef4444" : isOnline ? "#10b981" : "#64748b";
+        const label = p.lld_metadata?.screen_code ? `${p.lld_metadata.screen_code} · ${p.name}` : p.name;
+
+        const icon = L.divIcon({
+          className: "",
+          html: `<div class="pin-marker ${cls}"><span style="width:8px;height:8px;border-radius:50%;background:${dotColor};display:inline-block;"></span>${esc(label)}</div>`,
+          iconSize: null,
+          iconAnchor: [45, 14],
+        });
+
+        const marker = L.marker([p.latitude, p.longitude], { icon }).addTo(markersLayer);
+        marker.on("click", () => openPlayerDetail(p.player_id, true));
+        markersByPlayerId.set(p.player_id, marker);
+      });
+
+      document.getElementById("mapPinCount").textContent = `${pinned} PINS`;
+      document.getElementById("mapNoPinCount").textContent = `${noPin} NO PIN`;
+      document.getElementById("noPinHint").textContent = noPin > 0
+        ? `${noPin} screen(s) have no GPS coordinates yet (still clickable in the list on the right).`
+        : "All visible screens are pinned on the map.";
+    }
+
+    function fitMapToPins() {
+      const coords = [];
+      markersByPlayerId.forEach(m => coords.push(m.getLatLng()));
+      if (coords.length === 1) {
+        map.setView(coords[0], 15);
+      } else if (coords.length > 1) {
+        map.fitBounds(L.latLngBounds(coords).pad(0.22));
+      }
+    }
+
+    function renderPreviewTiles(players) {
+      const grid = document.getElementById("previewGrid");
+      if (!players.length) {
+        grid.innerHTML = `<div style="grid-column:1/-1;padding:18px;text-align:center;color:var(--text-2);font-size:0.8rem;">No players match this filter. Click <b>Sync Live Navori</b> or <b>Simulate 6-Screen Map Demo</b>.</div>`;
+        return;
+      }
+      grid.innerHTML = players.map(p => {
+        const isOnline = p.connectivity_status === "ONLINE" || p.connectivity_status === "ALERT";
+        const code = p.lld_metadata?.screen_code || `ID ${p.player_id}`;
+        const stPill = p.showing_alert ? "pill-red" : isOnline ? "pill-green" : "pill-slate";
+        const stageHtml = !isOnline
+          ? `<div class="no-signal">NO SIGNAL</div>`
+          : p.preview_url
+            ? `<img id="tile-img-${p.player_id}" alt="${esc(p.name)}" /><div class="no-prev" id="tile-loading-${p.player_id}">Loading preview...</div>`
+            : `<div class="no-prev">${esc(p.now_showing || "Online · Routine")}</div>`;
+        return `
+          <div class="tile ${p.showing_alert ? 'tile-alert' : ''}" onclick="focusAndInspect(${p.player_id})">
+            <div class="tile-screen">
+              <span class="tile-badge ${stPill}">${esc(code)}</span>
+              ${stageHtml}
+            </div>
+            <div class="tile-meta">
+              <div class="tile-title">${esc(p.name)}</div>
+              <div class="tile-sub">${esc(p.lld_metadata?.location || p.group_name || "No Group")} · ${esc(p.connectivity_status)}</div>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      // Hydrate authenticated preview images asynchronously
+      players.forEach(async p => {
+        const isOnline = p.connectivity_status === "ONLINE" || p.connectivity_status === "ALERT";
+        if (isOnline && p.preview_url) {
+          const objUrl = await resolvePreviewImg(p.preview_url);
+          const img = document.getElementById(`tile-img-${p.player_id}`);
+          const ld = document.getElementById(`tile-loading-${p.player_id}`);
+          if (img && objUrl) {
+            img.src = objUrl;
+            if (ld) ld.style.display = "none";
+          } else if (ld) {
+            ld.textContent = p.now_showing || "No preview";
+          }
+        }
+      });
+    }
+
+    function renderTable(players) {
+      const tbody = document.getElementById("playersTableBody");
+      if (!players.length) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--text-2);padding:16px;">No players loaded yet.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = players.map(p => {
+        const isOnline = p.connectivity_status === "ONLINE" || p.connectivity_status === "ALERT";
+        const stCls = p.showing_alert ? "pill-red" : isOnline ? "pill-green" : "pill-slate";
+        const code = p.lld_metadata?.screen_code ? `<strong>${esc(p.lld_metadata.screen_code)}</strong> <span style="color:var(--text-2)">#${p.player_id}</span>` : `#${p.player_id}`;
+        const loc = p.lld_metadata?.floor
+          ? `${esc(p.lld_metadata.floor)}${p.has_coordinates ? ' · GPS' : ''}`
+          : (p.has_coordinates ? `${p.latitude}, ${p.longitude}` : "No Pin");
+        return `
+          <tr onclick="focusAndInspect(${p.player_id})">
+            <td style="font-family:var(--font-mono);white-space:nowrap;">${code}</td>
+            <td><strong>${esc(p.name)}</strong><div style="font-size:0.7rem;color:var(--text-2);">${esc(p.lld_metadata?.location || p.group_name || "")}</div></td>
+            <td style="font-family:var(--font-mono);font-size:0.72rem;">${loc}</td>
+            <td><span class="pill ${stCls}">${esc(p.connectivity_status)}</span></td>
+            <td>${esc(isOnline ? (p.now_showing || "—") : "Nothing")}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    function focusAndInspect(playerId) {
+      const m = markersByPlayerId.get(playerId);
+      if (m) map.panTo(m.getLatLng(), { animate: true });
+      openPlayerDetail(playerId, true);
+    }
+
+    // Single-click call -> GET /v1/signage/players/{player_id}
+    async function openPlayerDetail(playerId, showLoading = true) {
+      openModalPlayerId = playerId;
+      document.getElementById("detailModalBackdrop").classList.add("open");
+      if (showLoading) {
+        document.getElementById("modalTitle").textContent = `Loading Player #${playerId}...`;
+        document.getElementById("modalSubtitle").textContent = `Calling GET /v1/signage/players/${playerId} (live Navori GetPlayersById + GetReportingDetails)...`;
+        document.getElementById("modalStage").innerHTML = `<div class="no-prev">Fetching live player state from CDE...</div>`;
+      }
+      try {
+        const resp = await fetch(`${getBaseUrl()}/v1/signage/players/${playerId}`, { headers: getHeaders(false) });
+        const d = await resp.json();
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${JSON.stringify(d)}`);
+        logEvent("CLICK", `GET /v1/signage/players/${playerId} -> source=${d.source}, status=${d.screen_card?.status_label}, loop=${(d.playlist_loop || []).length}`);
+        await renderDetailModal(d);
+      } catch (err) {
+        document.getElementById("modalStage").innerHTML = `<div class="no-signal">${esc(err.message)}</div>`;
+        logEvent("ERR", `Detail fetch failed: ${err.message}`);
+      }
+    }
+
+    async function renderDetailModal(d) {
+      const p = d.player || {};
+      const sc = d.screen_card || {};
+      const isOnline = sc.status_label === "Online";
+      const stCls = p.showing_alert ? "pill-red" : isOnline ? "pill-green" : "pill-slate";
+      const reportAgo = sc.last_report_seconds_ago != null ? ` · last report ${sc.last_report_seconds_ago}s ago` : "";
+
+      document.getElementById("modalTitle").innerHTML = `
+        ${esc(sc.display_name || p.name)}
+        <span class="pill ${stCls}">${esc(sc.status_label || p.connectivity_status)}${esc(reportAgo)}</span>
+      `;
+      document.getElementById("modalSubtitle").textContent =
+        `Player ID ${p.player_id} · Group: ${p.group_name || "—"} · Serial: ${p.serial_number || "—"}`;
+      document.getElementById("modalSourcePill").textContent = d.source === "live_navori" ? "LIVE NAVORI" : "CDE CACHE";
+
+      // Box 1: ON THE SCREEN NOW
+      const stage = document.getElementById("modalStage");
+      const previewTag = document.getElementById("modalPreviewTag");
+      if (!isOnline) {
+        previewTag.textContent = "NO SIGNAL (Offline)";
+        stage.innerHTML = `<div class="no-signal" style="font-size:0.9rem;padding:12px 18px;">NO SIGNAL · ${esc(p.connectivity_status)}</div>`;
+      } else if (sc.preview_url) {
+        previewTag.textContent = sc.now_playing || "Slide Preview";
+        const objUrl = await resolvePreviewImg(sc.preview_url);
+        stage.innerHTML = objUrl
+          ? `<img src="${objUrl}" alt="${esc(sc.now_playing || p.name)}" />`
+          : `<div class="no-prev">Now Playing: <strong>${esc(sc.now_playing || "—")}</strong><br>(Preview image not reachable)</div>`;
+      } else {
+        previewTag.textContent = "No Preview Uploaded";
+        stage.innerHTML = `<div class="no-prev" style="font-size:0.88rem;">Now Playing: <strong>${esc(sc.now_playing || "Routine")}</strong><br><span style="color:var(--text-2);font-size:0.74rem;">Upload a slide image via POST /v1/signage/playlists/{id}/preview to render artwork here.</span></div>`;
+      }
+
+      // Boxes 2 & 3: SCREEN STATE
+      const gpsTxt = p.has_coordinates ? `${p.latitude}, ${p.longitude}` : "No GPS pin";
+      document.getElementById("modalScreenKv").innerHTML = [
+        ["Status", `${sc.status_label}${reportAgo}`],
+        ["Now playing", sc.now_playing || "Nothing"],
+        ["Next", sc.next_up || "—"],
+        ["Location / Floor", `${sc.location || "—"}${sc.floor ? ` (${sc.floor})` : ""}`],
+        ["Zone", sc.zone || "—"],
+        ["GPS Coordinates", gpsTxt],
+        ["Player Hardware", sc.hardware_label || "—"],
+        ["Nearest Camera", sc.nearest_camera_id || "—"],
+        ["Source", sc.source || "Digital signage (Navori)"],
+      ].map(([k, v]) => `<div class="kv-row"><span class="kv-k">${esc(k)}</span><span class="kv-v">${esc(v)}</span></div>`).join("");
+
+      // Box 4: PLAYLIST LOOP
+      const loop = d.playlist_loop || [];
+      document.getElementById("modalLoopCount").textContent = `${loop.length} playlists`;
+      document.getElementById("modalPlaylistLoop").innerHTML = loop.length
+        ? loop.map(item => {
+            const cls = item.state === "Playing" ? "pill-green" : item.state === "Next" ? "pill-cyan" : "pill-slate";
+            return `
+              <div class="kv-row">
+                <span><strong>#${item.position}</strong> ${esc(item.name)} <span style="color:var(--text-2);font-size:0.72rem;">(${item.content_count} item)</span></span>
+                <span class="pill ${cls}">${esc(item.state)}</span>
+              </div>
+            `;
+          }).join("")
+        : `<div style="color:var(--text-2);font-size:0.78rem;">No playlists cached for this group.</div>`;
+
+      // Trigger Controls
+      const trigBadge = document.getElementById("modalTriggerBadge");
+      trigBadge.textContent = p.supports_trigger ? "TriggerAddon: ENABLED" : "TriggerAddon: DISABLED";
+      trigBadge.className = `pill ${p.supports_trigger ? "pill-green" : "pill-slate"}`;
+      document.getElementById("btnTriggerOnce").disabled = !p.supports_trigger;
+      document.getElementById("btnTriggerRelease").disabled = !p.supports_trigger;
+      document.getElementById("btnTriggerSim").disabled = !p.supports_trigger;
+      document.getElementById("modalTriggerMsg").textContent = "";
+
+      const sel = document.getElementById("modalPlaylistSelect");
+      const plChoices = playlists.length ? playlists : loop.map(l => ({ playlist_id: l.playlist_id, name: l.name }));
+      sel.innerHTML = plChoices.map(pl => `<option value="${pl.playlist_id}">${esc(pl.name)} (ID ${pl.playlist_id})</option>`).join("") || `<option value="">No playlists</option>`;
+
+      // Alerts & Today's Riyadh Playback
+      const liveAlerts = d.live_alerts || [];
+      const todayMsgs = d.today_alert_messages || [];
+      const pb = d.playback_today || {};
+      const pbEntries = pb.entries || [];
+      const ackNote = p.local_ack ? `<div style="margin-top:4px;color:#6ee7b7;">Local Ack: by ${esc(p.local_ack.acked_by)} at ${esc(p.local_ack.acked_at)}</div>` : "";
+      const alertSummary = (liveAlerts.length || todayMsgs.length)
+        ? `<div><strong>Live device alerts:</strong> ${liveAlerts.length} · <strong>Events today:</strong> ${todayMsgs.length}</div>`
+        : `<div style="color:var(--text-2);">No alert messages today.</div>`;
+      const pbSummary = `<div style="margin-top:6px;font-family:var(--font-mono);font-size:0.72rem;color:#7dd3fc;">Riyadh Playback Today (${esc(pb.source || "n/a")}): ${pbEntries.length} entries (${esc(pb.window_start || "")} → ${esc(pb.window_end || "")})</div>`;
+      document.getElementById("modalAlertsArea").innerHTML = alertSummary + ackNote + pbSummary;
+    }
+
+    function refreshCurrentModal() {
+      if (openModalPlayerId !== null) openPlayerDetail(openModalPlayerId, false);
+    }
+
+    function closeDetailModal() {
+      openModalPlayerId = null;
+      document.getElementById("detailModalBackdrop").classList.remove("open");
+    }
+
+    async function triggerFromModal(action, simulated) {
+      if (openModalPlayerId === null) return;
+      const sel = document.getElementById("modalPlaylistSelect");
+      const plId = sel && sel.value ? parseInt(sel.value, 10) : null;
+      const body = { action, operator: "dt-map-operator" };
+      if (action === "Once") body.playlist_id = plId;
+      const headers = getHeaders(true);
+      if (simulated) headers["X-Simulated"] = "true";
+      const msgEl = document.getElementById("modalTriggerMsg");
+      msgEl.textContent = `Sending TriggerContent(${action})${simulated ? " [SIMULATED]" : " [LIVE]"}...`;
+      try {
+        const resp = await fetch(`${getBaseUrl()}/v1/signage/players/${openModalPlayerId}/trigger`, {
+          method: "POST", headers, body: JSON.stringify(body),
+        });
+        const res = await resp.json();
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${res.detail || JSON.stringify(res)}`);
+        msgEl.style.color = "#6ee7b7";
+        msgEl.textContent = `${res.status} (Navori: ${res.navori_response?.Status || "OK"}) — ${res.verification_note}`;
+        logEvent("TRIG", `Player ${openModalPlayerId} TriggerContent(${action}) -> ${res.status}`);
+      } catch (err) {
+        msgEl.style.color = "#fca5a5";
+        msgEl.textContent = `Error: ${err.message}`;
+        logEvent("ERR", err.message);
+      }
+    }
+
+    async function ackFromModal() {
+      if (openModalPlayerId === null) return;
+      try {
+        const resp = await fetch(`${getBaseUrl()}/v1/signage/players/${openModalPlayerId}/ack-alert`, {
+          method: "POST",
+          headers: getHeaders(true),
+          body: JSON.stringify({ acked_by: "dt-map-operator", note: "Acknowledged from Signage Map Twin" }),
+        });
+        const res = await resp.json();
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        logEvent("ACK", `Local ack recorded for player ${openModalPlayerId}`);
+        openPlayerDetail(openModalPlayerId, false);
+      } catch (err) {
+        logEvent("ERR", `Local ack failed: ${err.message}`);
+      }
+    }
+
+    async function syncLiveNavori() {
+      try {
+        const resp = await fetch(`${getBaseUrl()}/v1/signage/sync?force_publish=true`, {
+          method: "POST", headers: getHeaders(false),
+        });
+        const res = await resp.json();
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${JSON.stringify(res)}`);
+        logEvent("SYNC", `Live Navori sync -> players=${res.total_players}, mapped=${res.mapped_players}, playlists=${res.playlists_count}`);
+        await fetchFleetAndPlaylists("live-sync");
+      } catch (err) {
+        logEvent("ERR", `Live sync failed: ${err.message}`);
+      }
+    }
+
+    async function simulateDemoFleet() {
+      const nowIso = new Date().toISOString();
+      const payload = {
+        GroupList: [{ Id: 150333, Name: "POC" }],
+        PlayerList: [
+          { Id: 135265, Name: "Player6", GroupId: 150333, GroupName: "POC", Active: true, TriggerAddon: true, LastNotify: nowIso, AlertCount: 0, CurrentPlaylist: "MOE TEST - BAI - Welcome", Address: "24.7136, 46.6753", Plan: "Professional" },
+          { Id: 135266, Name: "DS02 Stair Entrance", GroupId: 150333, GroupName: "POC", Active: true, TriggerAddon: true, LastNotify: nowIso, AlertCount: 0, CurrentPlaylist: "MOE TEST - BAI-DS01 - Good morning", Address: "24.7145, 46.6768", Plan: "Professional" },
+          { Id: 135267, Name: "DS03 East Wing", GroupId: 150333, GroupName: "POC", Active: true, TriggerAddon: false, LastNotify: nowIso, AlertCount: 1, CurrentPlaylist: "MOE TEST - BAI-DS02 - Book club", Address: "24.7128, 46.6774", Plan: "Professional" },
+          { Id: 135268, Name: "DS04 West Stair", GroupId: 150333, GroupName: "POC", Active: false, TriggerAddon: false, LastNotify: "0001-01-01T00:00:00", AlertCount: 0, Address: "24.7122, 46.6741", Plan: "Professional" },
+          { Id: 135269, Name: "DS05 Library Hall", GroupId: 150333, GroupName: "POC", Active: true, TriggerAddon: true, LastNotify: nowIso, AlertCount: 0, CurrentPlaylist: "MOE TEST - BAI-DS03 - Space lab", Address: "24.7151, 46.6745", Plan: "Professional" },
+          { Id: 135270, Name: "DS06 Unpinned Spare", GroupId: 150333, GroupName: "POC", Active: true, TriggerAddon: false, LastNotify: nowIso, AlertCount: 0, CurrentPlaylist: "MOE TEST - FBK - Welcome", Plan: "Professional" },
+        ],
+        PlaylistList: [
+          { Id: 278381, GroupId: 150333, Name: "MOE TEST - BAI - Welcome", Color: "#229C92", PriorityOption: "Schedule", Mute: true, PlaylistContentList: [{ Id: 3988861, ContentId: 3636413, Index: 0, Type: "Media" }] },
+          { Id: 278397, GroupId: 150333, Name: "MOE TEST - BAI-DS01 - Good morning", Color: "#229C92", PriorityOption: "Schedule", Mute: true },
+          { Id: 278398, GroupId: 150333, Name: "MOE TEST - BAI-DS02 - Book club", Color: "#229C92", PriorityOption: "Schedule", Mute: true },
+          { Id: 278399, GroupId: 150333, Name: "MOE TEST - BAI-DS03 - Space lab", Color: "#229C92", PriorityOption: "Schedule", Mute: true },
+          { Id: 278382, GroupId: 150333, Name: "MOE TEST - FBK - Welcome", Color: "#3966A5", PriorityOption: "Schedule", Mute: true },
+        ],
+      };
+      try {
+        const resp = await fetch(`${getBaseUrl()}/v1/signage/sync?force_publish=true`, {
+          method: "POST", headers: getHeaders(true), body: JSON.stringify(payload),
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        // Attach sample floor metadata so Floor tabs (GF / FF / SF) light up
+        const sampleMeta = [
+          [135265, { screen_code: "DS01", floor: "GF", location: "Main entrance, GF", zone: "Main gate and drop-off", hardware_label: "Navori QL player, indoor 43 in", nearest_camera_id: "CAM-09" }],
+          [135266, { screen_code: "DS02", floor: "GF", location: "Ground floor stair entrance", zone: "Central lobby" }],
+          [135267, { screen_code: "DS03", floor: "FF", location: "First floor east stair", zone: "East corridor" }],
+          [135268, { screen_code: "DS04", floor: "FF", location: "First floor west stair", zone: "West corridor" }],
+          [135269, { screen_code: "DS05", floor: "SF", location: "Second floor library hall", zone: "Library wing" }],
+        ];
+        await Promise.all(sampleMeta.map(([id, m]) =>
+          fetch(`${getBaseUrl()}/v1/signage/players/${id}/metadata`, { method: "PUT", headers: getHeaders(true), body: JSON.stringify(m) }).catch(() => null)
+        ));
+        logEvent("SIM", "Injected 6-screen simulated signage fleet across GF/FF/SF (5 mapped + 1 no-pin). Click 'Sync Live Navori' anytime to restore real Navori state.");
+        await fetchFleetAndPlaylists("sim-6");
+      } catch (err) {
+        logEvent("ERR", `Demo simulation failed: ${err.message}`);
+      }
+    }
+
+    window.addEventListener("DOMContentLoaded", () => {
+      initMap();
+      applyPreset("prod", true);
+    });
+  </script>
+</body>
+</html>
