@@ -1,10 +1,10 @@
-# CDE Fresh Server Deployment Guide (Niagara Power, Hikvision Access & Navori Signage)
+# CDE Fresh Linux Server Deployment Guide (Niagara Power, Hikvision Access & Navori Signage)
 
-Step-by-step runbook to install the **Common Data Environment (CDE)** from scratch on a brand-new blank Linux server (Ubuntu 22.04 / 24.04) with **Niagara Power & Fire (`D15.1`–`D15.5`)**, **HikCentral Pro (Hikvision) Access Control**, **Navori QL SaaS Digital Signage (`D16.1`–`D16.2`)**, **Mosquitto MQ**, **Kong API Gateway**, **Postgres + MinIO Data Mart**, and optional **ELK + CR2 SIEM**.
+Step-by-step bash runbook to install the **Common Data Environment (CDE)** from scratch on a brand-new blank **Linux server (Ubuntu 22.04 / 24.04)** with **Niagara Power & Fire (`D15.1`–`D15.5`)**, **HikCentral Pro (Hikvision) Access Control**, **Navori QL SaaS Digital Signage (`D16.1`–`D16.2`)**, **Mosquitto MQ**, **Kong API Gateway**, **Postgres + MinIO Data Mart**, and optional **ELK + CR2 SIEM**.
 
 ---
 
-## 1. Blank Server Prerequisites (Ubuntu / Debian)
+## 1. Blank Linux Server Prerequisites (Ubuntu / Debian)
 
 ```bash
 sudo apt-get update
@@ -121,6 +121,13 @@ CR2_AUDIT_PORT=5001
 EOF
 ```
 
+> **Applying Future `.env` Changes:** Whenever you edit `/opt/cde/building/.env` later (e.g., changing Navori credentials, Hikvision URL, or watchdog settings), recreate the container with `docker compose` — do **not** use `docker restart` (which ignores `.env` edits):
+> ```bash
+> cd /opt/cde
+> docker compose -f building/docker-compose.yml up -d
+> curl -s http://127.0.0.1:8095/health; echo ""
+> ```
+
 ---
 
 ## 4. Deploy `cde-building-api` & Provision Kong Routes
@@ -164,36 +171,34 @@ See **[monitor-api-gw-elk-cr2.md](monitor-api-gw-elk-cr2.md)** for attaching the
 
 ---
 
-## 6. How to Handle a Different Niagara IP (or New CDE Server IP)
+## 6. How to Handle a Different Niagara IP (or New Linux Server IP)
 
 > **At-a-Glance — Who Changes What on a New Server:**
 > - **Niagara (Inbound Webhook):** Changed on the **Niagara side** (point their HTTP POST webhook to the new CDE server IP/domain). No Niagara IP needs to be set inside CDE.
 > - **Hikvision / HikCentral Pro (Inbound Webhook):** Changed on the **HikCentral side** (point `OnEventNotify` to the new CDE server IP/domain). Only set `HIKVISION_BASE_URL` / AK / SK in `/opt/cde/building/.env` if enabling outbound remote door control.
-> - **Navori Signage (Outbound Pull):** Configured **inside CDE** (`/opt/cde/building/.env`: `NAVORI_ENABLED`, `NAVORI_BASE_URL`, `NAVORI_LOGIN`, `NAVORI_PASSWORD`, `NAVORI_ALLOWED_GROUP_IDS`). If switching Navori server or login, update those env vars and restart `cde-building-api`.
+> - **Navori Signage (Outbound Pull):** Configured **inside CDE** (`/opt/cde/building/.env`: `NAVORI_ENABLED`, `NAVORI_BASE_URL`, `NAVORI_LOGIN`, `NAVORI_PASSWORD`, `NAVORI_ALLOWED_GROUP_IDS`). If switching Navori server or login, update those env vars and re-run `./building/scripts/deploy_building.sh --enable-mqtt`.
 > - **Digital Twin:** Update its CDE REST Base URL and MQ WebSocket URL to the new CDE server.
 
 ### Scenario A — Niagara Station (iot2) Has a Different Source IP
-**No configuration change is required inside CDE.**
-- Niagara **pushes inbound** (`POST /v1/niagara/power-status`) to CDE; CDE authenticates using `X-API-Key`, not Niagara's source IP.
-- *Only check:* If you configured a firewall (`ufw`) or cloud Security Group restricting port `8088` / `443` by source IP, add the new Niagara station IP to that allowlist:
-  ```bash
-  sudo ufw allow from <NEW_NIAGARA_IP> to any port 8088 proto tcp comment "Niagara iot2"
-  ```
+**No change is needed inside CDE.** Niagara authenticates with `X-API-Key`, not by IP. Only update UFW / firewall if port `8088` / `443` is restricted by source IP:
+```bash
+sudo ufw allow from <NEW_NIAGARA_IP> to any port 8088 proto tcp comment "Niagara iot2"
+```
 
-### Scenario B — Your New CDE Server Has a Different IP / Public Domain
-All CDE containers talk internally via Docker DNS (`cde-datamart-db`, `cde-minio`, `cde-mosquitto`, `cde-building-api`), so **zero internal code changes are needed**. Just point the external systems to the new server IP (or new Cloudflare Tunnel / HTTPS domain):
+### Scenario B — Your New Linux Server Has a Different IP / Public Domain
+All CDE containers talk internally via Docker DNS (`cde-datamart-db`, `cde-minio`, `cde-mosquitto`, `cde-building-api`), so **zero internal code changes are needed**. Update these external targets:
 
 | External System | Where to Update | New Target Value |
 | :--- | :--- | :--- |
 | **Niagara (iot2)** | HTTP POST push target on Niagara station | `http://<NEW_CDE_IP>:8088/v1/niagara/power-status` *(or `https://<NEW_DOMAIN>/v1/niagara/power-status`)* + `X-API-Key: cde-building-power-key-2026` |
 | **HikCentral Pro** | 1. HCP `OnEventNotify` webhook URL<br>2. *(If outbound door control enabled)* `/opt/cde/building/.env` → `HIKVISION_BASE_URL` | 1. `http://<NEW_CDE_IP>:8088/v1/hikvision/events/MOE_BOYS_SCHOOL` (and `/MOE_GIRLS_SCHOOL`)<br>2. `HIKVISION_BASE_URL=https://<HCP_IP>:443` then restart `cde-building-api` |
-| **Navori QL SaaS** | **No change needed** | CDE pulls outbound from `https://saas.navori.com/navoriservice/api` automatically (just ensure outbound HTTPS port 443 is allowed) |
+| **Navori QL SaaS** | **No change needed** | CDE pulls outbound from `https://saas.navori.com/navoriservice/api` automatically (ensure outbound HTTPS port 443 is allowed) |
 | **Digital Twin** | REST Base URL & MQ WebSocket URL | REST: `http://<NEW_CDE_IP>:8088` *(or `https://<NEW_DOMAIN>`)*<br>MQ WS: `ws://<NEW_CDE_IP>:9002` *(or `wss://<NEW_MQ_DOMAIN>:443`)* |
-| **Cloudflare Tunnel *(if used)*** | Cloudflare Zero Trust Tunnel public hostnames | Point HTTPS hostname → `http://localhost:8088` and MQ WSS hostname → `http://localhost:9002` |
+| **Cloudflare Tunnel *(if used)*** | `cloudflared` on Linux server | Point HTTPS hostname → `http://localhost:8088` and MQ WSS hostname → `http://localhost:9002` |
 
 ---
 
-## 7. Quick Verification Checklist (Run on New Server)
+## 7. Quick Verification Checklist (Run on New Linux Server)
 
 ```bash
 API_KEY="cde-building-power-key-2026"
@@ -201,13 +206,13 @@ API_KEY="cde-building-power-key-2026"
 # 1. Health check
 curl -s http://127.0.0.1:8095/health; echo ""
 
-# 2. Niagara Power test (POST combined status + GET read-back)
+# 2. Niagara Power test (POST + GET read-back)
 curl -s -X POST http://127.0.0.1:8088/v1/niagara/power-status \
   -H "Content-Type: application/json" -H "X-API-Key: $API_KEY" \
   -d '{"Boys_School":{"System Status":{"Main_SCECO_Input_L1":"Phase Available","Main_SCECO_Input_L2":"Phase Available","Main_SCECO_Input_L3":"Phase Available","UPS_Output_L1":"Phase Available","UPS_Output_L2":"Phase Available","UPS_Output_L3":"Phase Available","Fire_Alarm_Status":"Normal","Fire_Alarm_Panel_Power_Status":"Power Available"}}}'; echo ""
 curl -s http://127.0.0.1:8088/v1/schools/MOE_BOYS_SCHOOL/power-status -H "X-API-Key: $API_KEY" | head -c 250; echo ""
 
-# 3. Hikvision Access test (POST event + GET door status)
+# 3. Hikvision Access test (POST + GET door status)
 curl -s -X POST http://127.0.0.1:8088/v1/hikvision/events/MOE_BOYS_SCHOOL \
   -H "Content-Type: application/json" -H "X-API-Key: $API_KEY" \
   -d '{"method":"OnEventNotify","params":{"sendTime":"2026-12-22T10:00:00Z","ability":"event_acs","events":[{"eventId":"SMOKE-HIK-001","srcIndex":"7","srcType":"door","srcName":"Door 01","eventType":196893,"status":0,"happenTime":"2026-12-22T10:00:00Z","data":{"cardNo":"18446744073609551872","readerIndexCode":"1","readerName":"Cardreader 01"}}]},"isHistory":0}'; echo ""
