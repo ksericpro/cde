@@ -127,7 +127,7 @@ Invoke-RestMethod -Uri "$base/v1/niagara/power-status" -Method Post -Headers $h 
 # 2. Trigger fault on custom extra field (MDB_Breaker_Status -> Tripped) -> WARNING
 '{"Boys_School":{"System Status":{"Main_SCECO_Input_L1":"Phase Available","Main_SCECO_Input_L2":"Phase Available","Main_SCECO_Input_L3":"Phase Available","UPS_Output_L1":"Phase Available","UPS_Output_L2":"Phase Available","UPS_Output_L3":"Phase Available","Fire_Alarm_Status":"Normal","Fire_Alarm_Panel_Power_Status":"Power Available","Generator_Status":"Standby","MDB_Breaker_Status":"Tripped","Smoke_Detector_L2":"Normal"}}}' | curl.exe -s -X POST https://isems-office-cde.somesolutions.xyz/v1/niagara/power-status/MOE_BOYS_SCHOOL -H "Content-Type: application/json" -H "X-API-Key: cde-building-power-key-2026" --data-binary "@-"
 ```
-*(To clear leftover dynamic `%-EXT-%` test sensors on the Linux server afterwards: `docker exec cde-building-postgres psql -U cdeadmin -d cde_building -c "DELETE FROM silver.sensor_latest_status WHERE sensor_id LIKE '%-EXT-%';"`)*
+*(To clear leftover dynamic `%-EXT-%` test sensors on the Linux server afterwards: `docker exec cde-datamart-db psql -U cdeadmin -d cde_datamart -c "DELETE FROM silver.sensor_latest_status WHERE sensor_id LIKE '%-EXT-%';"`)*
 
 *(Both `/v1/niagara/power-status` and the per-school `/v1/niagara/power-status/MOE_BOYS_SCHOOL` or `/MOE_GIRLS_SCHOOL` endpoints work identically.)*
 

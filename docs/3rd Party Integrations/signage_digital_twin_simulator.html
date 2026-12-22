@@ -573,8 +573,17 @@
       });
       mqttClient.on("connect", () => {
         setBadge("mq", "ok", "MQ WSS: Connected");
-        mqttClient.subscribe(["signage/#"], { qos: 1 });
-        logEvent("MQ", `Connected to ${url} -> subscribed to signage/#`);
+        mqttClient.subscribe(["signage/#"], { qos: 1 }, (err, granted) => {
+          if (err) {
+            logEvent("ERR", `MQ subscribe signage/# error: ${err.message}`);
+          } else {
+            const g = (granted || []).map(x => `${x.topic} (qos=${x.qos})`).join(", ");
+            logEvent("MQ", `Connected to ${url} -> subscribed: ${g}`);
+            if ((granted || []).some(x => x.qos === 128)) {
+              logEvent("ERR", "Mosquitto denied signage/# (qos=128)! Run ./MQ/scripts/setup_building_power_acl.sh on web-app-poc2.");
+            }
+          }
+        });
       });
       mqttClient.on("reconnect", () => setBadge("mq", "warn", "MQ WSS: Reconnecting..."));
       mqttClient.on("error", (e) => { setBadge("mq", "err", "MQ WSS: Error"); logEvent("ERR", `MQ: ${e.message}`); });

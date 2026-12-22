@@ -657,13 +657,18 @@ class NavoriSignageService:
     async def get_player_detail(self, player_id: int, *, include_playback: bool = True) -> dict[str, Any]:
         cached = self.store.get_signage_player(player_id)
         live_detail: dict[str, Any] | None = None
+        live_ok = False
         if self.client.is_configured:
             try:
-                live_detail = await self.client.get_player_by_id(player_id)
-                if live_detail and (live_detail.get("Id") or live_detail.get("Name")):
+                candidate = await self.client.get_player_by_id(player_id)
+                if candidate and (candidate.get("Id") or candidate.get("Name")):
+                    live_detail = candidate
+                    live_ok = True
                     norm = self._normalize_player(live_detail, {}, datetime.now(timezone.utc))
                     self.store.upsert_signage_player(norm)
                     cached = self.store.get_signage_player(player_id)
+                else:
+                    logger.warning("Live GetPlayersById(%s) returned non-player payload: %s", player_id, candidate)
             except Exception as exc:
                 logger.warning("Live GetPlayersById(%s) failed; falling back to cache: %s", player_id, exc)
 
@@ -777,7 +782,7 @@ class NavoriSignageService:
             "live_alerts": alerts,
             "today_alert_messages": today_alert_messages,
             "playback_today": playback_today,
-            "source": "live_navori" if live_detail is not None else "cde_cache",
+            "source": "live_navori" if live_ok else "cde_cache",
         }
 
     async def get_playback_today(self, player_id: int) -> dict[str, Any]:

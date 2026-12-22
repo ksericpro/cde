@@ -113,7 +113,19 @@ class NavoriClient:
 
         status_str = str(data.get("Status", "")).upper()
         err_msg = str(data.get("Message") or data.get("Error") or "").lower()
-        if status_str and status_str != "SUCCESS" and retry_auth and ("token" in err_msg or "auth" in err_msg):
+        if (
+            status_str
+            and status_str != "SUCCESS"
+            and retry_auth
+            and (
+                "TOKEN" in status_str
+                or "AUTH" in status_str
+                or "SESSION" in status_str
+                or "token" in err_msg
+                or "auth" in err_msg
+            )
+        ):
+            logger.info("Navori %s returned Status=%s; refreshing token and retrying once", method, status_str)
             self._token = None
             return await self._post_auth(method, body, retry_auth=False)
         return data
