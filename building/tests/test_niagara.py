@@ -327,3 +327,277 @@ async def test_niagara_case_insensitive_core_and_dynamic_extra_fields(niagara_ap
         assert stale_snap.points["Generator_Status"].status == "UNKNOWN"
         assert stale_snap.points["MDB_Breaker_Status"].status == "UNKNOWN"
         assert stale_snap.points["Smoke_Detector_L2"].status == "UNKNOWN"
+
+
+async def test_niagara_combined_concatenated_payload_and_uuid_alarm_correlation(niagara_app) -> None:
+    """Verify exact verbatim payloads from MOE_BoysSchool_JSON.docx & MOE_GirlsSchool_JSON.docx."""
+    transport = httpx.ASGITransport(app=niagara_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Format 2: Confirmed Niagara alarm strings ("Phase Loss", "In Fire", "Power Loss")
+        r_alarm_rt = await client.post(
+            "/v1/niagara/power-status",
+            json={
+                "Boys_School": {
+                    "System Status": {
+                        "Main_SCECO_Input_L1": "Phase Loss",
+                        "Main_SCECO_Input_L2": "Phase Loss",
+                        "Main_SCECO_Input_L3": "Phase Loss",
+                        "UPS_Output_L1": "Phase Loss",
+                        "UPS_Output_L2": "Phase Loss",
+                        "UPS_Output_L3": "Phase Loss",
+                        "Fire_Alarm_Status": "In Fire",
+                        "Fire_Alarm_Panel_Power_Status": "Power Loss",
+                    }
+                }
+            },
+        )
+        assert r_alarm_rt.status_code == 200
+        s_rt = r_alarm_rt.json()["schools"][0]
+        assert s_rt["overall_status"] == "CRITICAL"
+        assert s_rt["power_mode"] == "POWER_OUTAGE"
+        assert s_rt["fire_alarm_active"] is True
+
+        # 2. Format 4 (Combined concatenated `{RealTime}{Alarm}`): Offnormal alarm raised
+        combined_raised = (
+            '{"Boys_School":{"System Status":{"Main_SCECO_Input_L1":"Phase Available",'
+            '"Main_SCECO_Input_L2":"Phase Available","Main_SCECO_Input_L3":"Phase Available",'
+            '"UPS_Output_L1":"Phase Available","UPS_Output_L2":"Phase Available","UPS_Output_L3":"Phase Available",'
+            '"Fire_Alarm_Status":"Normal","Fire_Alarm_Panel_Power_Status":"Power Loss"}}}'
+            '{"timestamp":"2026-12-13 21:05:04.648+0300","uuid":"c43e8914-07b4-4f3b-962c-c12680402890",'
+            '"source Name":"Fire_Alarm_Panel_Power_Status","alarm Message":"Fire Alarm Panel Power is in Loss!",'
+            '"alarm Severity":"Critical","source State":"Offnormal","normal Time":"","ack State":"Unacked",'
+            '"ack Required":true,"ack Time":""}'
+        )
+        r_raised = await client.post(
+            "/v1/niagara/power-status",
+            content=combined_raised,
+            headers={"Content-Type": "application/json"},
+        )
+        assert r_raised.status_code == 200
+        b_raised = r_raised.json()
+        assert len(b_raised["schools"]) == 1
+        assert b_raised["schools"][0]["school_id"] == "MOE_BOYS_SCHOOL"
+        assert b_raised["schools"][0]["overall_status"] == "CRITICAL"
+        assert len(b_raised["alarms"]) == 1
+        al1 = b_raised["alarms"][0]
+        assert al1["uuid"] == "c43e8914-07b4-4f3b-962c-c12680402890"
+        assert al1["school_id"] == "MOE_BOYS_SCHOOL"
+        assert al1["sensor_id"] == "MOE-BOYS-FACP-POWER"
+        assert al1["lifecycle_status"] == "ACTIVE"
+        assert al1["source_state"] == "Offnormal"
+        assert al1["raised_message"] == "Fire Alarm Panel Power is in Loss!"
+        assert al1["cleared_message"] is None
+        assert al1["normal_time"] is None
+        assert al1["timestamp"] == "2026-12-13T18:05:04.648Z"
+        assert al1["mqtt_published_topics"] == ["schools/MOE_BOYS_SCHOOL/power/alarms"]
+
+        # Verify school state snapshot links the active alarm to the exact device/point
+        snap1 = (await client.get("/v1/schools/MOE_BOYS_SCHOOL/power-status")).json()
+        assert snap1["active_alarm_count"] == 1
+        facp_pt = snap1["points"]["Fire_Alarm_Panel_Power_Status"]
+        assert facp_pt["status"] == "OFF"
+        assert facp_pt["active_alarm_uuid"] == "c43e8914-07b4-4f3b-962c-c12680402890"
+        assert facp_pt["active_alarm_message"] == "Fire Alarm Panel Power is in Loss!"
+
+        # Retry of exact same Offnormal alarm is deduplicated (does not spam MQ alarms)
+        r_dup = await client.post(
+            "/v1/niagara/power-status",
+            content=combined_raised,
+            headers={"Content-Type": "application/json"},
+        )
+        assert r_dup.status_code == 200
+        assert r_dup.json()["alarms"][0]["deduplicated"] is True
+        assert r_dup.json()["alarms"][0]["mqtt_published_topics"] == []
+
+        # 3. Format 4 (Combined concatenated `{RealTime}{Alarm}`): Back to Normal with SAME uuid
+        combined_normal = (
+            '{"Boys_School":{"System Status":{"Main_SCECO_Input_L1":"Phase Available",'
+            '"Main_SCECO_Input_L2":"Phase Available","Main_SCECO_Input_L3":"Phase Available",'
+            '"UPS_Output_L1":"Phase Available","UPS_Output_L2":"Phase Available","UPS_Output_L3":"Phase Available",'
+            '"Fire_Alarm_Status":"Normal","Fire_Alarm_Panel_Power_Status":"Power Available"}}}'
+            '{"timestamp":"2026-12-13 21:05:04.648+0300","uuid":"c43e8914-07b4-4f3b-962c-c12680402890",'
+            '"source Name":"Fire_Alarm_Panel_Power_Status","alarm Message":"Fire Alarm Panel Power Back To Normal",'
+            '"alarm Severity":"Critical","source State":"Normal","normal Time":"2026-12-13 21:12:02.320+0300",'
+            '"ack State":"Unacked","ack Required":true,"ack Time":""}'
+        )
+        r_norm = await client.post(
+            "/v1/niagara/power-status",
+            content=combined_normal,
+            headers={"Content-Type": "application/json"},
+        )
+        assert r_norm.status_code == 200
+        b_norm = r_norm.json()
+        assert b_norm["schools"][0]["overall_status"] == "NORMAL"
+        al2 = b_norm["alarms"][0]
+        assert al2["deduplicated"] is False
+        assert al2["uuid"] == "c43e8914-07b4-4f3b-962c-c12680402890"
+        assert al2["sensor_id"] == "MOE-BOYS-FACP-POWER"
+        assert al2["lifecycle_status"] == "CLEARED"
+        assert al2["source_state"] == "Normal"
+        assert al2["raised_message"] == "Fire Alarm Panel Power is in Loss!"
+        assert al2["cleared_message"] == "Fire Alarm Panel Power Back To Normal"
+        assert al2["normal_time"] == "2026-12-13T18:12:02.320Z"
+        assert al2["duration_seconds"] == pytest.approx(417.67, abs=0.01)
+        assert al2["transition_count"] == 2
+        assert al2["mqtt_published_topics"] == ["schools/MOE_BOYS_SCHOOL/power/alarms"]
+
+        # Reconcile via GET /v1/niagara/alarms -> ONLY 1 correlated row for that uuid (not 2!)
+        rec_alarms = (await client.get("/v1/niagara/alarms?school_id=MOE_BOYS_SCHOOL")).json()
+        assert rec_alarms["count"] == 1
+        assert rec_alarms["active_count"] == 0
+        assert rec_alarms["alarms"][0]["uuid"] == "c43e8914-07b4-4f3b-962c-c12680402890"
+        assert rec_alarms["alarms"][0]["raised_message"] == "Fire Alarm Panel Power is in Loss!"
+        assert rec_alarms["alarms"][0]["cleared_message"] == "Fire Alarm Panel Power Back To Normal"
+
+        # School snapshot now has 0 active alarms
+        snap2 = (await client.get("/v1/schools/MOE_BOYS_SCHOOL/power-status")).json()
+        assert snap2["active_alarm_count"] == 0
+        assert snap2["points"]["Fire_Alarm_Panel_Power_Status"]["active_alarm_uuid"] is None
+
+        # 4. Format 3 (Standalone Alarm): requires per-school URL or header (ambiguous single URL -> 422)
+        standalone_alarm = {
+            "timestamp": "2026-12-13 21:34:06.895+0300",
+            "uuid": "a8589845-b293-41fb-97b3-ed6a09b551b4",
+            "source Name": "Fire_Alarm_Panel_Power_Status",
+            "alarm Message": "Fire Alarm Panel Power is in Loss!",
+            "alarm Severity": "Critical",
+            "source State": "Offnormal",
+            "normal Time": "",
+            "ack State": "Unacked",
+            "ack Required": True,
+            "ack Time": "",
+        }
+        r_ambig = await client.post("/v1/niagara/power-status", json=standalone_alarm)
+        assert r_ambig.status_code == 422
+
+        # Posted to per-school URL (/MOE_GIRLS_SCHOOL) -> succeeds & synchronizes Girls School point status!
+        r_girls_al = await client.post("/v1/niagara/power-status/MOE_GIRLS_SCHOOL", json=standalone_alarm)
+        assert r_girls_al.status_code == 200
+        g_al = r_girls_al.json()["alarms"][0]
+        assert g_al["school_id"] == "MOE_GIRLS_SCHOOL"
+        assert g_al["sensor_id"] == "MOE-GIRLS-FACP-POWER"
+        assert g_al["lifecycle_status"] == "ACTIVE"
+
+        g_snap = (await client.get("/v1/schools/MOE_GIRLS_SCHOOL/power-status")).json()
+        assert g_snap["active_alarm_count"] == 1
+        assert g_snap["points"]["Fire_Alarm_Panel_Power_Status"]["status"] == "OFF"
+        assert g_snap["points"]["Fire_Alarm_Panel_Power_Status"]["active_alarm_uuid"] == "a8589845-b293-41fb-97b3-ed6a09b551b4"
+
+        # Verify MQ received schools/MOE_BOYS_SCHOOL/power/alarms & schools/MOE_GIRLS_SCHOOL/power/alarms
+        mq_alarm_topics = [
+            m["topic"] for m in niagara_app.state.niagara.mqtt.published_messages if m["topic"].endswith("/power/alarms")
+        ]
+        assert mq_alarm_topics == [
+            "schools/MOE_BOYS_SCHOOL/power/alarms",
+            "schools/MOE_BOYS_SCHOOL/power/alarms",
+            "schools/MOE_GIRLS_SCHOOL/power/alarms",
+        ]
+
+
+async def test_niagara_d15_panels_status_changes_open_sources_and_ack_workflows(niagara_app) -> None:
+    transport = httpx.ASGITransport(app=niagara_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Push full fault state (Mains L1-L3 Phase Loss, UPS L1-L3 Phase Loss, Fire In Fire, FACP Power Loss)
+        r_rt = await client.post(
+            "/v1/niagara/power-status",
+            json={
+                "Boys_School": {
+                    "System Status": {
+                        "Main_SCECO_Input_L1": "Phase Loss",
+                        "Main_SCECO_Input_L2": "Phase Loss",
+                        "Main_SCECO_Input_L3": "Phase Loss",
+                        "UPS_Output_L1": "Phase Loss",
+                        "UPS_Output_L2": "Phase Loss",
+                        "UPS_Output_L3": "Phase Loss",
+                        "Fire_Alarm_Status": "In Fire",
+                        "Fire_Alarm_Panel_Power_Status": "Power Loss",
+                    }
+                }
+            },
+        )
+        assert r_rt.status_code == 200
+
+        # Verify D15.1.2 / D15.2.3 / D15.3.3 panels, data_room, and recent_status_changes
+        snap = (await client.get("/v1/schools/MOE_BOYS_SCHOOL/power-status")).json()
+        assert snap["data_room"]["sensor_code"] == "PMS01"
+        assert snap["data_room"]["location"] == "GF electrical and server room"
+        assert snap["panels"]["mains"]["summary"] == "Phase Loss L1, L2, L3"
+        assert snap["panels"]["ups_output"]["summary"] == "Phase Loss L1, L2, L3"
+        assert snap["panels"]["fire_alarm_panel"]["summary"] == "In Fire"
+        assert snap["panels"]["fire_alarm_panel"]["points"][0]["since"] is not None
+        assert len(snap["recent_status_changes"]) == 8
+        assert any("Mains (SCECO) L1: Phase Loss" in c["summary"] for c in snap["recent_status_changes"])
+
+        # 2. Push 4 distinct alarms covering D15.2 (mains), D15.3 (ups), D15.4 (fire), D15.5 (facp power)
+        alarms_to_send = [
+            ("uuid-mains-l1", "Main_SCECO_Input_L1", "Main SCECO L1 Phase Loss", "Critical"),
+            ("uuid-ups-l1", "UPS_Output_L1", "UPS Output L1 Phase Loss", "Critical"),
+            ("uuid-fire-1", "Fire_Alarm_Status", "Fire Alarm Panel In Fire", "Critical"),
+            ("uuid-facp-pwr", "Fire_Alarm_Panel_Power_Status", "Fire Alarm Panel Power Loss", "Critical"),
+        ]
+        for uid, src, msg, sev in alarms_to_send:
+            resp = await client.post(
+                "/v1/niagara/power-status/MOE_BOYS_SCHOOL",
+                json={
+                    "timestamp": "2026-12-20 20:30:07.000+0300",
+                    "uuid": uid,
+                    "source Name": src,
+                    "alarm Message": msg,
+                    "alarm Severity": sev,
+                    "source State": "Offnormal",
+                    "normal Time": "",
+                    "ack State": "Unacked",
+                    "ack Required": True,
+                    "ack Time": "",
+                },
+            )
+            assert resp.status_code == 200
+
+        # 3. Verify D15.1.3 Open Alarm Sources + D15.2/D15.3/D15.4/D15.5 classification & filters
+        all_al = (await client.get("/v1/niagara/alarms?school_id=MOE_BOYS_SCHOOL")).json()
+        assert all_al["open_sources_count"] == 4
+        assert all_al["open_alarms_count"] == 4
+        assert all_al["unacked_count"] == 4
+        src_map = {s["source_name"]: s for s in all_al["open_sources"]}
+        assert src_map["Main_SCECO_Input_L1"]["point_label"] == "Mains (SCECO) L1"
+        assert src_map["Main_SCECO_Input_L1"]["ack_state"] == "To acknowledge"
+        assert src_map["UPS_Output_L1"]["panel_group"] == "ups_output"
+        assert src_map["Fire_Alarm_Status"]["alert_category"] == "FIRE_ALARM"
+        assert src_map["Fire_Alarm_Panel_Power_Status"]["alert_category"] == "FACP_POWER_LOSS"
+
+        ups_only = (await client.get("/v1/niagara/alarms?school_id=MOE_BOYS_SCHOOL&panel_group=ups_output")).json()
+        assert ups_only["count"] == 1
+        assert ups_only["alarms"][0]["uuid"] == "uuid-ups-l1"
+        assert ups_only["alarms"][0]["priority"] == "P1"
+        assert ups_only["alarms"][0]["detected_by"] == "Niagara"
+
+        fire_only = (await client.get("/v1/niagara/alarms?school_id=MOE_BOYS_SCHOOL&alert_category=FIRE_ALARM")).json()
+        assert fire_only["count"] == 1
+        assert fire_only["alarms"][0]["location"] == "Fire alarm panel"
+
+        # 4. Single alarm Acknowledge (D15.1.3 / D15.2.1)
+        r_ack1 = await client.post(
+            "/v1/niagara/alarms/uuid-mains-l1/ack",
+            json={"acked_by": "ops-lead", "note": "Dispatched facilities team"},
+        )
+        assert r_ack1.status_code == 200
+        assert r_ack1.json()["status"] == "acknowledged"
+        assert r_ack1.json()["alarm"]["ack_state"] == "Acked"
+        assert r_ack1.json()["alarm"]["ack_time"] is not None
+        assert "schools/MOE_BOYS_SCHOOL/power/alarms" in r_ack1.json()["mqtt_published_topics"]
+
+        after_one = (await client.get("/v1/niagara/alarms?school_id=MOE_BOYS_SCHOOL")).json()
+        assert after_one["unacked_count"] == 3
+
+        # 5. Bulk Acknowledge All remaining alarms for Boys School (D15.1.3 Acknowledge all)
+        r_ack_all = await client.post(
+            "/v1/niagara/alarms/ack-all",
+            json={"school_id": "MOE_BOYS_SCHOOL", "acked_by": "ops-lead"},
+        )
+        assert r_ack_all.status_code == 200
+        assert r_ack_all.json()["acknowledged_count"] == 3
+        assert "schools/MOE_BOYS_SCHOOL/power/alarms" in r_ack_all.json()["mqtt_published_topics"]
+
+        after_all = (await client.get("/v1/niagara/alarms?school_id=MOE_BOYS_SCHOOL")).json()
+        assert after_all["unacked_count"] == 0
+        assert all(s["ack_state"] == "Acknowledged" for s in after_all["open_sources"])

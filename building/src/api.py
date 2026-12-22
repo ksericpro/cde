@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from pydantic import ValidationError
 
 from src.config import Settings, get_settings
@@ -26,9 +27,16 @@ from src.models import (
     HikvisionDoorControlRequest,
     HikvisionWebhookResponse,
     IngestResponse,
+    NiagaraAlarmAckAllRequest,
+    NiagaraAlarmAckRequest,
     NiagaraIngestResponse,
     SchoolPowerStatusResponse,
+    SignageAlertAckRequest,
+    SignageFleetSnapshot,
+    SignagePlayerMetadataRequest,
+    SignageTriggerRequest,
 )
+from src.navori_adapter import NavoriSignageService
 from src.niagara_adapter import NiagaraService
 from src.security import WebhookVerificationError, verify_webhook_signature
 from src.storage import BronzeLakeWriter, MemoryStore, PostgresStore
@@ -64,6 +72,12 @@ def create_app(
         worker=worker,
     )
     hikvision = HikvisionService(
+        settings=cfg,
+        store=store,
+        bronze_writer=worker.bronze_writer,
+        mqtt_publisher=niagara.mqtt,
+    )
+    signage = NavoriSignageService(
         settings=cfg,
         store=store,
         bronze_writer=worker.bronze_writer,
@@ -107,6 +121,8 @@ def create_app(
             bg_tasks.append(asyncio.create_task(worker.run_mqtt_consumer(stop_event)))
         if cfg.niagara_watchdog_enabled:
             bg_tasks.append(asyncio.create_task(niagara.run_staleness_watchdog(stop_event)))
+        if cfg.navori_enabled:
+            bg_tasks.append(asyncio.create_task(signage.run_poller(stop_event)))
         if cfg.redis_enabled and cfg.imops_webhook_url:
             from src.hotpath_bridge import run_imops_stream_bridge
 
@@ -141,6 +157,7 @@ def create_app(
     app.state.worker = worker
     app.state.niagara = niagara
     app.state.hikvision = hikvision
+    app.state.signage = signage
     app.state.cr2_audit = cr2_audit
 
     @app.get("/health", tags=["Health"])
@@ -153,6 +170,7 @@ def create_app(
             "mqtt_enabled": cfg.mqtt_enabled,
             "mqtt_publish_enabled": cfg.mqtt_publish_enabled,
             "hikvision_outbound_enabled": hikvision.client.is_configured,
+            "navori_signage_enabled": signage.client.is_configured,
         }
 
     @app.post(
@@ -1029,17 +1047,18 @@ def create_app(
     # -------------------------------------------------------------------------
 
     async def _handle_niagara_ingest(
-        payload: dict[str, Any],
         request: Request,
         school_override: str | None = None,
         x_simulated: bool = False,
+        x_school_id: str | None = None,
     ) -> NiagaraIngestResponse:
-        simulated = bool(x_simulated or payload.get("simulated", False))
+        raw_body = await request.body()
+        effective_school = school_override or x_school_id
         try:
-            res = await niagara.ingest_payload(
-                payload,
-                school_override=school_override,
-                simulated=simulated,
+            res = await niagara.ingest_raw_body(
+                raw_body,
+                school_override=effective_school,
+                simulated=bool(x_simulated),
             )
         except ValueError as exc:
             cr2_audit.emit(
@@ -1058,7 +1077,7 @@ def create_app(
             ) from exc
 
         for s_res in res.schools:
-            is_alert = s_res.overall_status in ("CRITICAL", "WARNING") and s_res.state_changes_detected > 0 and not simulated
+            is_alert = s_res.overall_status in ("CRITICAL", "WARNING") and s_res.state_changes_detected > 0 and not res.is_simulated
             cr2_audit.emit(
                 log_type="alert_sent" if is_alert else "api_call",
                 action="niagara_power_alert" if is_alert else "ingest_niagara_power_status",
@@ -1071,39 +1090,167 @@ def create_app(
                     f"power_mode={s_res.power_mode}, cov_changes={s_res.state_changes_detected}"
                 ),
             )
+        for al in res.alarms:
+            if al.deduplicated:
+                continue
+            is_active = al.lifecycle_status == "ACTIVE" and not res.is_simulated
+            cr2_audit.emit(
+                log_type="alert_sent" if is_active else "api_call",
+                action="niagara_alarm_raised" if is_active else "niagara_alarm_cleared",
+                target=f"/v1/niagara/alarms/{al.uuid}",
+                result="success",
+                request=request,
+                http_status=200,
+                message=(
+                    f"Niagara Alarm {al.school_id}/{al.sensor_id} ({al.source_state}, "
+                    f"uuid={al.uuid}): {al.alarm_message}"
+                ),
+            )
         return res
 
     @app.post(
         "/v1/niagara/power-status",
         response_model=NiagaraIngestResponse,
         tags=["Niagara Power Monitoring"],
-        summary="Ingest 10s Niagara power & fire status snapshot (Boys_School / Girls_School) with COV & MQTT publish",
+        summary="Ingest Niagara real-time snapshot, 10-field alarm, or combined {RealTime}{Alarm} stream",
     )
     async def ingest_niagara_power_status(
-        payload: dict[str, Any],
         request: Request,
         x_simulated: bool = Header(default=False, alias="X-Simulated"),
+        x_school_id: str | None = Header(default=None, alias="X-School-Id"),
     ) -> NiagaraIngestResponse:
-        return await _handle_niagara_ingest(payload, request, x_simulated=x_simulated)
+        return await _handle_niagara_ingest(
+            request,
+            x_simulated=x_simulated,
+            x_school_id=x_school_id,
+        )
 
     @app.post(
         "/v1/niagara/power-status/{school_id}",
         response_model=NiagaraIngestResponse,
         tags=["Niagara Power Monitoring"],
-        summary="Ingest 10s Niagara snapshot for a specific school (MOE_BOYS_SCHOOL / MOE_GIRLS_SCHOOL)",
+        summary="Ingest Niagara real-time snapshot, standalone alarm, or combined payload for one school",
     )
     async def ingest_niagara_power_status_for_school(
         school_id: str,
-        payload: dict[str, Any],
         request: Request,
         x_simulated: bool = Header(default=False, alias="X-Simulated"),
     ) -> NiagaraIngestResponse:
         return await _handle_niagara_ingest(
-            payload,
             request,
             school_override=school_id,
             x_simulated=x_simulated,
         )
+
+    @app.get(
+        "/v1/niagara/alarms",
+        tags=["Niagara Power Monitoring", "Digital Twin"],
+        summary="List correlated Niagara alarm lifecycles & D15.1.3 grouped open_sources for Digital Twin",
+    )
+    async def list_niagara_alarms(
+        request: Request,
+        school_id: str | None = Query(default=None),
+        sensor_id: str | None = Query(default=None),
+        active_only: bool = Query(default=False),
+        source_state: str | None = Query(default=None),
+        ack_state: str | None = Query(default=None),
+        panel_group: str | None = Query(default=None, description="Filter by panel_group: mains, ups_output, fire_alarm_panel, other"),
+        alert_category: str | None = Query(default=None, description="Filter by MAINS_POWER_LOSS, UPS_OUTPUT_LOSS, FIRE_ALARM, FACP_POWER_LOSS"),
+        simulated: bool | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=500),
+    ) -> dict[str, Any]:
+        alarms = niagara.list_alarms(
+            school_id=school_id,
+            sensor_id=sensor_id,
+            active_only=active_only,
+            source_state=source_state,
+            ack_state=ack_state,
+            panel_group=panel_group,
+            alert_category=alert_category,
+            simulated=simulated,
+            limit=limit,
+        )
+        active_count = sum(1 for a in alarms if a.lifecycle_status == "ACTIVE")
+        summary = niagara.summarize_open_alarm_sources(alarms)
+        cr2_audit.emit(
+            log_type="data_access",
+            action="query_niagara_alarms",
+            target="/v1/niagara/alarms",
+            result="success",
+            request=request,
+            http_status=200,
+            message=(
+                f"Served {len(alarms)} correlated Niagara alarms "
+                f"(active={active_count}, open_sources={summary['open_sources_count']}, unacked={summary['unacked_count']})"
+            ),
+        )
+        return {
+            "count": len(alarms),
+            "active_count": active_count,
+            "open_sources_count": summary["open_sources_count"],
+            "open_alarms_count": summary["open_alarms_count"],
+            "unacked_count": summary["unacked_count"],
+            "open_sources": summary["open_sources"],
+            "alarms": [a.model_dump(mode="json", exclude={"deduplicated", "mqtt_published_topics"}) for a in alarms],
+        }
+
+    @app.post(
+        "/v1/niagara/alarms/ack-all",
+        tags=["Niagara Power Monitoring", "Digital Twin"],
+        summary="Acknowledge all unacknowledged Niagara alarms for a school or panel group (D15.1.3 Acknowledge all)",
+    )
+    async def ack_all_niagara_alarms_endpoint(
+        body: NiagaraAlarmAckAllRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        res = await niagara.ack_all_alarms(
+            school_id=body.school_id,
+            panel_group=body.panel_group,
+            acked_by=body.acked_by,
+            note=body.note,
+        )
+        cr2_audit.emit(
+            log_type="admin_change",
+            action="ack_all_niagara_alarms",
+            target="/v1/niagara/alarms/ack-all",
+            result="success",
+            request=request,
+            http_status=200,
+            message=(
+                f"Acknowledged {res['acknowledged_count']} Niagara alarm(s) "
+                f"(school={res['school_id']}, panel_group={body.panel_group}, by={body.acked_by})"
+            ),
+        )
+        return res
+
+    @app.post(
+        "/v1/niagara/alarms/{alarm_uuid}/ack",
+        tags=["Niagara Power Monitoring", "Digital Twin"],
+        summary="Acknowledge a single correlated Niagara alarm by uuid (D15.1.3 / D15.2.1 / D15.3.1)",
+    )
+    async def ack_niagara_alarm_endpoint(
+        alarm_uuid: str,
+        body: NiagaraAlarmAckRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        try:
+            res = await niagara.ack_alarm(
+                alarm_uuid,
+                acked_by=body.acked_by,
+                note=body.note,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        cr2_audit.emit(
+            log_type="admin_change",
+            action="ack_niagara_alarm",
+            target=f"/v1/niagara/alarms/{alarm_uuid}/ack",
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"Acknowledged Niagara alarm uuid={alarm_uuid} by {body.acked_by}",
+        )
+        return res
 
     @app.get(
         "/v1/schools/power-status",
@@ -1411,6 +1558,363 @@ def create_app(
             )
         resp = await hikvision.client.fetch_event_picture(pic_uri, domain_id=domain_id)
         return {"event_id": event_id, "pic_uri": pic_uri, "hcp_response": resp}
+
+    # -------------------------------------------------------------------------
+    # Navori QL SaaS Digital Signage (Fleet-Wide Inventory, Playlists & Control)
+    # -------------------------------------------------------------------------
+
+    @app.get(
+        "/v1/signage/players",
+        response_model=SignageFleetSnapshot,
+        tags=["Digital Signage (Navori QL)", "Digital Twin"],
+        summary="Get fleet-wide signage inventory, D16.1.1 KPIs (online/offline/alert/routine) & floor filter",
+    )
+    async def list_signage_players(
+        request: Request,
+        group_id: int | None = Query(default=None),
+        mapped_only: bool = Query(default=False),
+        floor: str | None = Query(default=None, description="Optional LLD floor filter (e.g. Compound, GF, FF, SF, Roof)"),
+    ) -> SignageFleetSnapshot:
+        snap = signage.build_fleet_snapshot(group_id=group_id, mapped_only=mapped_only, floor=floor)
+        cr2_audit.emit(
+            log_type="data_access",
+            action="query_signage_players",
+            target="/v1/signage/players",
+            result="success",
+            request=request,
+            http_status=200,
+            message=(
+                f"Served signage fleet: total={snap.total_count}, online={snap.online_count}, "
+                f"alerting={snap.showing_alert_count}, routine={snap.routine_content_count}"
+            ),
+        )
+        return snap
+
+    @app.get(
+        "/v1/signage/players/{player_id}",
+        tags=["Digital Signage (Navori QL)", "Digital Twin"],
+        summary="Single-click node detail (D16.2.1–D16.2.4): live state, playlist loop, alerts, LLD metadata & playback",
+    )
+    async def get_signage_player_detail(
+        player_id: int,
+        request: Request,
+        include_playback: bool = Query(default=True),
+    ) -> dict[str, Any]:
+        try:
+            detail = await signage.get_player_detail(player_id, include_playback=include_playback)
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        cr2_audit.emit(
+            log_type="data_access",
+            action="query_signage_player_detail",
+            target=f"/v1/signage/players/{player_id}",
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"Served signage detail for player {player_id} (source={detail['source']})",
+        )
+        return detail
+
+    @app.put(
+        "/v1/signage/players/{player_id}/metadata",
+        tags=["Digital Signage (Navori QL)", "Digital Twin"],
+        summary="Upsert optional LLD / as-built metadata (screen_code, floor, location, zone, nearest_camera_id, 2D plan x/y)",
+    )
+    async def upsert_signage_player_metadata(
+        player_id: int,
+        body: SignagePlayerMetadataRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        res = await signage.set_player_metadata(player_id, body.model_dump(exclude_none=True))
+        cr2_audit.emit(
+            log_type="admin_change",
+            action="upsert_signage_player_metadata",
+            target=f"/v1/signage/players/{player_id}/metadata",
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"Updated LLD metadata for signage player {player_id} (code={body.screen_code}, floor={body.floor})",
+        )
+        return res
+
+    @app.post(
+        "/v1/signage/playlists/{playlist_id}/preview",
+        tags=["Digital Signage (Navori QL)", "Digital Twin"],
+        summary="Upload & cache slide preview image in MinIO (raw image/* body or JSON image_base64)",
+    )
+    async def upload_signage_playlist_preview(
+        playlist_id: int,
+        request: Request,
+        caption: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        import base64 as _b64
+        import json as _json
+
+        raw_bytes = await request.body()
+        req_ct = (request.headers.get("content-type") or "image/png").split(";")[0].strip().lower()
+        img_bytes: bytes
+        img_ct = req_ct
+        img_caption = caption
+
+        if req_ct == "application/json":
+            try:
+                parsed = _json.loads(raw_bytes.decode("utf-8-sig"))
+                b64_str = str(parsed.get("image_base64") or "")
+                if "," in b64_str and b64_str.lower().startswith("data:"):
+                    header_part, b64_str = b64_str.split(",", 1)
+                    if ";" in header_part:
+                        img_ct = header_part[5:].split(";", 1)[0].strip().lower()
+                img_bytes = _b64.b64decode(b64_str)
+                img_ct = str(parsed.get("content_type") or img_ct or "image/png")
+                img_caption = parsed.get("caption") or img_caption
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Invalid JSON preview payload (expected image_base64): {exc}",
+                ) from exc
+        else:
+            img_bytes = raw_bytes
+            if not img_ct.startswith("image/"):
+                img_ct = "image/png"
+
+        try:
+            res = await signage.save_playlist_preview(
+                playlist_id=playlist_id,
+                data=img_bytes,
+                content_type=img_ct,
+                caption=img_caption,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+        cr2_audit.emit(
+            log_type="admin_change",
+            action="upload_signage_playlist_preview",
+            target=f"/v1/signage/playlists/{playlist_id}/preview",
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"Cached preview for playlist {playlist_id} ({res['file_size_bytes']} bytes, {res['content_type']})",
+        )
+        return res
+
+    @app.get(
+        "/v1/signage/playlists/{playlist_id}/preview",
+        tags=["Digital Signage (Navori QL)", "Digital Twin"],
+        summary="Serve cached playlist slide preview image from MinIO lake-publish",
+    )
+    async def get_signage_playlist_preview(playlist_id: int) -> Response:
+        try:
+            data, content_type, _rec = signage.get_playlist_preview(playlist_id)
+        except (KeyError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        return Response(
+            content=data,
+            media_type=content_type,
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
+    @app.get(
+        "/v1/signage/players/{player_id}/playback-today",
+        tags=["Digital Signage (Navori QL)", "Digital Twin"],
+        summary="Get today's playback history in Riyadh timezone (GetReportingDetails)",
+    )
+    async def get_signage_playback_today(player_id: int, request: Request) -> dict[str, Any]:
+        try:
+            report = await signage.get_playback_today(player_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        cr2_audit.emit(
+            log_type="data_access",
+            action="query_signage_playback_today",
+            target=f"/v1/signage/players/{player_id}/playback-today",
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"Served Riyadh playback log for player {player_id} (source={report['source']})",
+        )
+        return report
+
+    @app.get(
+        "/v1/signage/playlists",
+        tags=["Digital Signage (Navori QL)", "Digital Twin"],
+        summary="List signage playlists cached from Navori QL (optional group_id filter)",
+    )
+    async def list_signage_playlists(
+        request: Request,
+        group_id: int | None = Query(default=None),
+    ) -> dict[str, Any]:
+        playlists = signage.list_playlists(group_id=group_id)
+        cr2_audit.emit(
+            log_type="data_access",
+            action="query_signage_playlists",
+            target="/v1/signage/playlists",
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"Served {len(playlists)} signage playlists (group_id={group_id})",
+        )
+        return {
+            "count": len(playlists),
+            "playlists": [p.model_dump(mode="json") for p in playlists],
+        }
+
+    @app.post(
+        "/v1/signage/players/{player_id}/trigger",
+        tags=["Digital Signage (Navori QL)", "Digital Twin"],
+        summary="Guarded TriggerContent (Once / Release) on allowlisted test player & approved playlist",
+    )
+    async def trigger_signage_playback(
+        player_id: int,
+        body: SignageTriggerRequest,
+        request: Request,
+        x_simulated: bool = Header(default=False, alias="X-Simulated"),
+    ) -> dict[str, Any]:
+        try:
+            res = await signage.trigger_playback(
+                player_id=player_id,
+                action=body.action,
+                playlist_id=body.playlist_id,
+                operator=body.operator or "operator",
+                simulated=bool(x_simulated),
+            )
+        except PermissionError as exc:
+            cr2_audit.emit(
+                log_type="error",
+                action="signage_trigger_denied",
+                target=f"/v1/signage/players/{player_id}/trigger",
+                result="failure",
+                request=request,
+                reason="signage_trigger_forbidden",
+                http_status=403,
+                message=str(exc),
+            )
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+        cr2_audit.emit(
+            log_type="admin_change",
+            action="signage_trigger_content",
+            target=f"/v1/signage/players/{player_id}/trigger",
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"Navori TriggerContent({body.action}) accepted for player={player_id}, playlist={body.playlist_id}",
+        )
+        return res
+
+    @app.post(
+        "/v1/signage/players/{player_id}/ack-alert",
+        tags=["Digital Signage (Navori QL)", "Digital Twin"],
+        summary="Record Digital Twin-local alert acknowledgement (not pushed back to Navori)",
+    )
+    async def ack_signage_alert(
+        player_id: int,
+        body: SignageAlertAckRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        try:
+            res = await signage.ack_player_alert(
+                player_id=player_id,
+                acked_by=body.acked_by,
+                note=body.note,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        cr2_audit.emit(
+            log_type="admin_change",
+            action="signage_ack_alert_local",
+            target=f"/v1/signage/players/{player_id}/ack-alert",
+            result="success",
+            request=request,
+            http_status=200,
+            message=f"Local signage alert ack on player={player_id} by {body.acked_by}",
+        )
+        return res
+
+    @app.post(
+        "/v1/signage/sync",
+        tags=["Digital Signage (Navori QL)"],
+        summary="Trigger immediate sync from Navori SaaS (or ingest a test snapshot JSON body for UAT)",
+    )
+    async def sync_signage(
+        request: Request,
+        force_publish: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        raw_bytes = await request.body()
+        if raw_bytes.strip():
+            import json as _json
+
+            try:
+                body = _json.loads(raw_bytes.decode("utf-8-sig"))
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Invalid JSON body for /v1/signage/sync: {exc}",
+                ) from exc
+            if not isinstance(body, dict):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Expected JSON object with 'PlayerList'/'players' and/or 'PlaylistList'/'playlists'.",
+                )
+            players_raw = body.get("PlayerList") or body.get("players") or []
+            groups_raw = body.get("GroupList") or body.get("groups") or []
+            playlists_raw = (
+                body.get("PlaylistList")
+                if "PlaylistList" in body
+                else body.get("playlists")
+            )
+            res = await signage.ingest_sync_data(
+                players_raw=list(players_raw),
+                groups_raw=list(groups_raw),
+                playlists_raw=list(playlists_raw) if playlists_raw is not None else None,
+                force_publish=force_publish,
+            )
+        else:
+            try:
+                res = await signage.sync_from_navori(force_publish=force_publish)
+            except RuntimeError as exc:
+                raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+        cr2_audit.emit(
+            log_type="api_call",
+            action="sync_signage_fleet",
+            target="/v1/signage/sync",
+            result="success",
+            request=request,
+            http_status=200,
+            message=(
+                f"Signage sync: total={res['total_players']}, changed={res['players_changed']}, "
+                f"playlists={res['playlists_count']}"
+            ),
+        )
+        return res
+
+    @app.get(
+        "/v1/signage/events",
+        tags=["Digital Signage (Navori QL)", "Historical Telemetry"],
+        summary="Query signage COV status/alert/playlist/trigger audit events",
+    )
+    async def list_signage_events(
+        player_id: int | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=500),
+    ) -> dict[str, Any]:
+        rows = store.query_signage_events(player_id=player_id, limit=limit)
+        return {
+            "count": len(rows),
+            "events": [
+                {
+                    **r,
+                    "event_time": _format_utc(r.get("event_time")),
+                }
+                for r in rows
+            ],
+        }
 
     return app
 

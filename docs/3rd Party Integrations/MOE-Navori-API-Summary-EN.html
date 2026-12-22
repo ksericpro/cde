@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MOE · Navori QL API Usage Summary</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edf3f2;color:#17343b;font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}main{max-width:1050px;margin:30px auto;background:white;border-radius:14px;overflow:hidden}header{background:#0c343b;color:white;padding:24px 32px;border-top:5px solid #52d9b9}small{color:#a1ecd8;letter-spacing:1px}h1{font-size:30px;margin:7px 0}article{padding:22px 32px}code{font:600 14px/1.5 Consolas,monospace;overflow-wrap:anywhere}p{margin:6px 0}table{width:100%;border-collapse:collapse;text-align:left;margin:18px 0}th,td{padding:12px 10px;border-bottom:1px solid #dae5e4}th{background:#e9f3f0}td:first-child{color:#006c59;white-space:nowrap}td:nth-child(2){white-space:nowrap}td:last-child{color:#50676d;font-size:14px;width:30%}tr:last-child td:first-child{color:#995014}aside{background:#f1f6f6;border-left:3px solid #208e79;padding:12px 16px;font-size:14px}footer{display:flex;flex-wrap:wrap;gap:18px;margin-top:18px;font-size:14px}a{color:#006654;text-underline-offset:4px}b{color:#006852}
+@media screen and (max-width:750px){main{margin:0}article,header{padding:16px}h1{font-size:24px}thead{display:none}tr{display:block;padding:10px 0;border-bottom:1px solid #dae5e4}td{display:block;padding:2px;border:none}td:first-child,td:nth-child(2){display:inline-block;margin-right:8px}td:last-child{width:auto}}
+@page{size:A4;margin:13mm}@media print{body{background:white;font-size:10pt}main{margin:0}header{background:white;color:#17343b;padding:12px 0}small{color:#006654}article{padding:0}td,th{padding:9px 6px}td:last-child,code,aside{font-size:9pt}tr{break-inside:avoid}}
+td,th{line-height:1.4;padding:10px 9px}td:last-child{width:32%}td:nth-child(2){white-space:normal}td code{font-size:13px}
+@media screen and (max-width:750px){td{padding:3px 0}td:last-child{width:auto}td:first-child{margin-right:10px}}
+@media print{td,th{padding:6px 4px}td code{font-size:8pt}td:last-child{width:30%}h1{font-size:20pt}footer{font-size:9pt}aside,footer{break-inside:avoid}}
+</style></head><body><main>
+<header><small>MOE &nbsp; / &nbsp; DIGITAL SIGNAGE &nbsp; · &nbsp; 21 DEC 2026</small>
+<h1>Navori QL API Usage Summary</h1>
+The MOE school signage system uses eight Navori SaaS methods. One handles authentication, six retrieve data, and one controls playback.</header>
+<article><p><b>Endpoint &nbsp; </b><code>POST https://saas.navori.com/navoriservice/api/{method}</code></p>
+<p>All requests use JSON. The MOE server calls <code>GetToken</code> first and sends the returned token in the <code>Token</code> HTTP header on subsequent requests.</p>
+<table><thead><tr><th>Type</th><th>API method</th><th>How MOE uses it</th><th>When it runs</th></tr></thead><tbody>
+<tr><td>Auth</td><td><code>GetToken</code></td><td>Get an access token for the MOE server.</td><td>At startup, when credentials are saved, or after a query fails authentication.</td></tr>
+<tr><td>Query</td><td><code>GetGroups</code></td><td>Look up missing player group names.</td><td>When refreshing the player list.</td></tr>
+<tr><td>Query</td><td><code>GetPlayers</code></td><td>Read player details, last contact time, playlist name and alert count.</td><td>On each player list refresh and every five minutes to check the session.</td></tr>
+<tr><td>Query</td><td><code>GetPlayersById</code></td><td>Read device alerts and check whether the player is active and supports triggered playback.</td><td>When opening player details or before triggering playback.</td></tr>
+<tr><td>Query</td><td><code>GetPlaylists</code></td><td>Find the configured test playlists in the designated group.</td><td>When a refresh finds the test player.</td></tr>
+<tr><td>Query</td><td><code>GetPlaylistsById</code></td><td>Verify the playlist’s group and media content.</td><td>Before triggering playback.</td></tr>
+<tr><td>Query</td><td><code>GetReportingDetails</code></td><td>Retrieve the player’s playback history for the current day in Riyadh.</td><td>When opening player details.</td></tr>
+<tr><td>Control</td><td><code>TriggerContent</code></td><td>Play a playlist once (Once) or release the trigger (Release).</td><td>When an operator selects either action on the management page.</td></tr>
+</tbody></table>
+<aside><b>Current integration scope</b><p>Playback control is limited to the designated test player and approved test playlists. <code>Once</code> and <code>Release</code> are options of the same method. A successful response confirms that Navori accepted the command. Player reports are needed to verify playback.</p>
+MOE can retrieve device alerts and playback history. Live screen viewing, sending alert acknowledgements back to Navori, and automated scheduling and publishing are outside the current integration.</aside>
+<footer><span>QL API 2.25.0.0</span><a href="https://saas.navori.com/navoriservice/apidocumentation/index.html">Navori QL API documentation</a><a href="https://saas.navori.com/navoriservice/apidocumentation/swagger.html">Swagger reference</a></footer></article></main></body></html>

@@ -652,3 +652,159 @@ CREATE TABLE IF NOT EXISTS smart_building.gold_hikvision_access_rollups (
 
 CREATE INDEX IF NOT EXISTS idx_gold_hikvision_summary
     ON smart_building.gold_hikvision_access_rollups (school_id, granularity, is_simulated, time_bucket DESC);
+
+-- =============================================================================
+-- 10. NIAGARA ALARM LIFECYCLE (RAW + SILVER CORRELATED BY UUID & DEVICE)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS raw.niagara_alarm_events (
+    raw_id           BIGSERIAL    PRIMARY KEY,
+    alarm_uuid       VARCHAR(128) NOT NULL,
+    school_id        VARCHAR(64)  NOT NULL,
+    sensor_id        VARCHAR(128) NOT NULL,
+    source_name      VARCHAR(160) NOT NULL,
+    source_state     VARCHAR(32)  NOT NULL,
+    alarm_severity   VARCHAR(32)  NOT NULL DEFAULT 'Critical',
+    alarm_message    TEXT         NOT NULL,
+    alarm_timestamp  TIMESTAMPTZ  NOT NULL,
+    normal_time_raw  VARCHAR(64)  NOT NULL DEFAULT '',
+    normal_time      TIMESTAMPTZ,
+    ack_state        VARCHAR(32)  NOT NULL DEFAULT 'Unacked',
+    ack_required     BOOLEAN      NOT NULL DEFAULT TRUE,
+    ack_time         TIMESTAMPTZ,
+    is_simulated     BOOLEAN      NOT NULL DEFAULT FALSE,
+    s3_object_key    TEXT,
+    raw_payload      JSONB        NOT NULL,
+    received_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_raw_niagara_alarm_transition UNIQUE (alarm_uuid, source_state, normal_time_raw, ack_state)
+);
+
+CREATE INDEX IF NOT EXISTS idx_raw_niagara_alarms_uuid
+    ON raw.niagara_alarm_events (alarm_uuid, received_at DESC);
+
+CREATE TABLE IF NOT EXISTS silver.niagara_alarms (
+    alarm_uuid          VARCHAR(128) PRIMARY KEY,
+    school_id           VARCHAR(64)  NOT NULL,
+    school_name         VARCHAR(128) NOT NULL,
+    sensor_id           VARCHAR(128) NOT NULL,
+    subsystem           VARCHAR(64)  NOT NULL DEFAULT 'niagara_power',
+    source_name         VARCHAR(160) NOT NULL,
+    lifecycle_status    VARCHAR(16)  NOT NULL CHECK (lifecycle_status IN ('ACTIVE', 'CLEARED')),
+    source_state        VARCHAR(32)  NOT NULL,
+    alarm_severity      VARCHAR(32)  NOT NULL DEFAULT 'Critical',
+    alarm_message       TEXT         NOT NULL,
+    raised_message      TEXT,
+    cleared_message     TEXT,
+    raised_time         TIMESTAMPTZ  NOT NULL,
+    normal_time         TIMESTAMPTZ,
+    duration_seconds    DOUBLE PRECISION,
+    ack_state           VARCHAR(32)  NOT NULL DEFAULT 'Unacked',
+    ack_required        BOOLEAN      NOT NULL DEFAULT TRUE,
+    ack_time            TIMESTAMPTZ,
+    brick_equipment_uri TEXT,
+    brick_point_uri     TEXT,
+    is_simulated        BOOLEAN      NOT NULL DEFAULT FALSE,
+    transition_count    INTEGER      NOT NULL DEFAULT 1,
+    updated_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_silver_niagara_alarms_school_time
+    ON silver.niagara_alarms (school_id, lifecycle_status, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_silver_niagara_alarms_sensor
+    ON silver.niagara_alarms (school_id, sensor_id, updated_at DESC);
+
+-- =============================================================================
+-- 11. NAVORI DIGITAL SIGNAGE (FLEET-WIDE, SCHOOL-AGNOSTIC)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS raw.signage_snapshots (
+    raw_id         BIGSERIAL    PRIMARY KEY,
+    sync_type      VARCHAR(32)  NOT NULL,
+    s3_object_key  TEXT,
+    raw_payload    JSONB        NOT NULL,
+    received_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS silver.signage_players_latest (
+    player_id           INTEGER      PRIMARY KEY,
+    name                VARCHAR(200) NOT NULL,
+    serial_number       VARCHAR(160),
+    group_id            INTEGER,
+    group_name          VARCHAR(160),
+    plan                VARCHAR(64),
+    active              BOOLEAN      NOT NULL DEFAULT FALSE,
+    connectivity_status VARCHAR(32)  NOT NULL DEFAULT 'OFFLINE',
+    last_contact_at     TIMESTAMPTZ,
+    alert_count         INTEGER      NOT NULL DEFAULT 0,
+    current_playlist    VARCHAR(255),
+    supports_trigger    BOOLEAN      NOT NULL DEFAULT FALSE,
+    latitude            DOUBLE PRECISION,
+    longitude           DOUBLE PRECISION,
+    has_coordinates     BOOLEAN      NOT NULL DEFAULT FALSE,
+    raw_payload         JSONB,
+    updated_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_silver_signage_players_group
+    ON silver.signage_players_latest (group_id, player_id);
+
+CREATE TABLE IF NOT EXISTS silver.signage_playlists (
+    playlist_id     INTEGER      PRIMARY KEY,
+    group_id        INTEGER,
+    name            VARCHAR(255) NOT NULL,
+    color           VARCHAR(32),
+    priority_option VARCHAR(64),
+    mute            BOOLEAN      NOT NULL DEFAULT TRUE,
+    raw_payload     JSONB,
+    updated_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_silver_signage_playlists_group
+    ON silver.signage_playlists (group_id, playlist_id);
+
+CREATE TABLE IF NOT EXISTS silver.signage_events (
+    event_pk        BIGSERIAL    PRIMARY KEY,
+    event_id        VARCHAR(128) NOT NULL UNIQUE,
+    player_id       INTEGER      NOT NULL,
+    player_name     VARCHAR(200),
+    group_id        INTEGER,
+    event_type      VARCHAR(64)  NOT NULL,
+    severity        VARCHAR(16)  NOT NULL DEFAULT 'INFO',
+    message         TEXT         NOT NULL,
+    details         JSONB,
+    event_time      TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_silver_signage_events_time
+    ON silver.signage_events (event_time DESC, player_id);
+
+CREATE TABLE IF NOT EXISTS silver.signage_alert_acks (
+    player_id          INTEGER      PRIMARY KEY,
+    acked_by           VARCHAR(128) NOT NULL,
+    note               TEXT,
+    acked_alert_count  INTEGER      NOT NULL DEFAULT 0,
+    acked_at           TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS silver.signage_player_metadata (
+    player_id          INTEGER      PRIMARY KEY,
+    screen_code        VARCHAR(64),
+    floor              VARCHAR(32),
+    location           VARCHAR(160),
+    zone               VARCHAR(160),
+    hardware_label     VARCHAR(160),
+    nearest_camera_id  VARCHAR(64),
+    plan_x             DOUBLE PRECISION,
+    plan_y             DOUBLE PRECISION,
+    updated_at         TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS silver.signage_playlist_previews (
+    playlist_id        INTEGER      PRIMARY KEY,
+    object_key         TEXT         NOT NULL,
+    content_type       VARCHAR(64)  NOT NULL DEFAULT 'image/png',
+    file_size_bytes    INTEGER      NOT NULL DEFAULT 0,
+    caption            VARCHAR(255),
+    updated_at         TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);

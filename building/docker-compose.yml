@@ -64,6 +64,18 @@ services:
       HIKVISION_VERIFY_SSL: ${HIKVISION_VERIFY_SSL:-false}
       HIKVISION_DEFAULT_SCHOOL_ID: ${HIKVISION_DEFAULT_SCHOOL_ID:-MOE_BOYS_SCHOOL}
 
+      # Navori QL SaaS Digital Signage (fleet poller + playlists + guarded TriggerContent)
+      NAVORI_ENABLED: ${NAVORI_ENABLED:-false}
+      NAVORI_BASE_URL: ${NAVORI_BASE_URL:-https://saas.navori.com/navoriservice/api}
+      NAVORI_LOGIN: ${NAVORI_LOGIN:-}
+      NAVORI_PASSWORD: ${NAVORI_PASSWORD:-}
+      NAVORI_POLL_INTERVAL_SECONDS: ${NAVORI_POLL_INTERVAL_SECONDS:-60}
+      NAVORI_STALE_CONTACT_MINUTES: ${NAVORI_STALE_CONTACT_MINUTES:-15}
+      NAVORI_ALLOWED_PLAYER_IDS: ${NAVORI_ALLOWED_PLAYER_IDS:-}
+      NAVORI_ALLOWED_GROUP_IDS: ${NAVORI_ALLOWED_GROUP_IDS:-150333}
+      NAVORI_TIMEZONE: ${NAVORI_TIMEZONE:-Asia/Riyadh}
+      NAVORI_VERIFY_SSL: ${NAVORI_VERIFY_SSL:-true}
+
       # Optional i-MOPS Hot-Path Forwarding (e.g. http://host.docker.internal:13000/api/incidents/monitor)
       IMOPS_WEBHOOK_URL: ${IMOPS_WEBHOOK_URL:-}
 

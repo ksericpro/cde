@@ -27,6 +27,7 @@ from src.models import (
     AlertType,
     CloudEventPower,
     EventLocation,
+    NiagaraAlarmRecord,
     NiagaraIngestResponse,
     NiagaraIngestSchoolResult,
     PowerEventData,
@@ -166,7 +167,7 @@ NIAGARA_POINT_SPECS: tuple[PointSpec, ...] = (
         healthy_values=frozenset({"power available", "available", "normal", "on", "ok"}),
         fault_alert=AlertType.POWER_LOSS,
         normal_alert=AlertType.POWER_RESTORED,
-        fault_severity="HIGH",
+        fault_severity="CRITICAL",
     ),
 )
 
@@ -288,6 +289,151 @@ def _flatten_status_fields(status_obj: dict[str, Any], prefix: str = "") -> list
     return items
 
 
+POINT_UI_META: dict[str, tuple[str, str, str, str, str]] = {
+    # field_name -> (point_label, panel_group, alert_category, location, short_label)
+    "Main_SCECO_Input_L1": ("Mains (SCECO) L1", "mains", "MAINS_POWER_LOSS", "GF electrical and server room", "L1"),
+    "Main_SCECO_Input_L2": ("Mains (SCECO) L2", "mains", "MAINS_POWER_LOSS", "GF electrical and server room", "L2"),
+    "Main_SCECO_Input_L3": ("Mains (SCECO) L3", "mains", "MAINS_POWER_LOSS", "GF electrical and server room", "L3"),
+    "UPS_Output_L1": ("UPS output L1", "ups_output", "UPS_OUTPUT_LOSS", "GF electrical and server room", "L1"),
+    "UPS_Output_L2": ("UPS output L2", "ups_output", "UPS_OUTPUT_LOSS", "GF electrical and server room", "L2"),
+    "UPS_Output_L3": ("UPS output L3", "ups_output", "UPS_OUTPUT_LOSS", "GF electrical and server room", "L3"),
+    "Fire_Alarm_Status": ("Fire alarm panel state", "fire_alarm_panel", "FIRE_ALARM", "Fire alarm panel", "FA"),
+    "Fire_Alarm_Panel_Power_Status": ("Fire alarm panel power", "fire_alarm_panel", "FACP_POWER_LOSS", "Fire alarm panel", "PWR"),
+}
+
+PANEL_GROUP_SOURCES: dict[str, set[str]] = {
+    "mains": {"Main_SCECO_Input_L1", "Main_SCECO_Input_L2", "Main_SCECO_Input_L3"},
+    "ups_output": {"UPS_Output_L1", "UPS_Output_L2", "UPS_Output_L3"},
+    "fire_alarm_panel": {"Fire_Alarm_Status", "Fire_Alarm_Panel_Power_Status"},
+}
+
+
+def classify_niagara_point(source_name: str) -> tuple[str, str, str, str, str]:
+    """Return (point_label, panel_group, alert_category, location, short_label) for a Niagara source point."""
+    spec, _ = resolve_point_spec(source_name)
+    meta = POINT_UI_META.get(spec.field_name)
+    if meta is not None:
+        return meta
+    label = spec.field_name.replace("_", " ")
+    if spec.is_fire_point:
+        return (label, "fire_alarm_panel", "FIRE_ALARM", "Fire alarm panel", "FA")
+    return (label, "other", "CUSTOM", "GF electrical and server room", "PT")
+
+
+def _summarize_phase_panel(
+    keys: list[str],
+    points: dict[str, SchoolPointStatus],
+    *,
+    title: str,
+    is_stale: bool,
+) -> dict[str, Any]:
+    items: list[dict[str, Any]] = []
+    lost_phases: list[str] = []
+    unknown_phases: list[str] = []
+    for k in keys:
+        pt = points.get(k)
+        label, _, _, _, short_lbl = classify_niagara_point(k)
+        st = pt.status if pt else "UNKNOWN"
+        raw_val = pt.raw if pt else None
+        if st == "OFF":
+            lost_phases.append(short_lbl)
+        elif st == "UNKNOWN":
+            unknown_phases.append(short_lbl)
+        items.append(
+            {
+                "key": k,
+                "label": label,
+                "short_label": short_lbl,
+                "status": st,
+                "raw": raw_val,
+                "since": pt.last_event_time if pt else None,
+                "severity": pt.severity if pt else "HIGH",
+                "active_alarm_uuid": pt.active_alarm_uuid if pt else None,
+            }
+        )
+    if is_stale or (len(unknown_phases) == len(keys)):
+        summary = "Offline / Unknown"
+        state = "OFFLINE"
+    elif lost_phases:
+        summary = f"Phase Loss {', '.join(lost_phases)}"
+        state = "FAULT"
+    elif unknown_phases:
+        summary = f"Unknown {', '.join(unknown_phases)}"
+        state = "WARNING"
+    else:
+        summary = "Phase Available"
+        state = "NORMAL"
+    return {"title": title, "state": state, "summary": summary, "points": items}
+
+
+def build_school_panels(
+    points: dict[str, SchoolPointStatus],
+    *,
+    is_stale: bool,
+) -> dict[str, Any]:
+    mains = _summarize_phase_panel(
+        ["Main_SCECO_Input_L1", "Main_SCECO_Input_L2", "Main_SCECO_Input_L3"],
+        points,
+        title="MAINS (SCECO)",
+        is_stale=is_stale,
+    )
+    ups = _summarize_phase_panel(
+        ["UPS_Output_L1", "UPS_Output_L2", "UPS_Output_L3"],
+        points,
+        title="UPS OUTPUT",
+        is_stale=is_stale,
+    )
+    fa_pt = points.get("Fire_Alarm_Status")
+    pwr_pt = points.get("Fire_Alarm_Panel_Power_Status")
+    fa_status = fa_pt.status if fa_pt else "UNKNOWN"
+    pwr_status = pwr_pt.status if pwr_pt else "UNKNOWN"
+    if is_stale and fa_status == "UNKNOWN" and pwr_status == "UNKNOWN":
+        facp_state = "OFFLINE"
+        facp_summary = "Offline / Unknown"
+    elif fa_status == "ALARM":
+        facp_state = "CRITICAL"
+        facp_summary = "In Fire"
+    elif pwr_status == "OFF":
+        facp_state = "WARNING"
+        facp_summary = "Power Loss"
+    elif fa_status == "NORMAL" and pwr_status == "ON":
+        facp_state = "NORMAL"
+        facp_summary = "Normal"
+    else:
+        facp_state = "WARNING"
+        facp_summary = fa_pt.raw if (fa_pt and fa_pt.raw) else "Unknown"
+
+    fire_panel = {
+        "title": "FIRE ALARM PANEL",
+        "state": facp_state,
+        "summary": facp_summary,
+        "scope_note": "Panel-to-panel single point (does not identify detector or zone).",
+        "points": [
+            {
+                "key": "Fire_Alarm_Status",
+                "label": "Panel state",
+                "short_label": "FA",
+                "status": fa_status,
+                "raw": fa_pt.raw if fa_pt else None,
+                "since": fa_pt.last_event_time if fa_pt else None,
+                "severity": fa_pt.severity if fa_pt else "HIGH",
+                "active_alarm_uuid": fa_pt.active_alarm_uuid if fa_pt else None,
+            },
+            {
+                "key": "Fire_Alarm_Panel_Power_Status",
+                "label": "Panel power",
+                "short_label": "PWR",
+                "status": pwr_status,
+                "raw": pwr_pt.raw if pwr_pt else None,
+                "since": pwr_pt.last_event_time if pwr_pt else None,
+                "severity": pwr_pt.severity if pwr_pt else "HIGH",
+                "active_alarm_uuid": pwr_pt.active_alarm_uuid if pwr_pt else None,
+            },
+        ],
+    }
+    return {"mains": mains, "ups_output": ups, "fire_alarm_panel": fire_panel}
+
+
 def _iso_utc(dt: datetime | None) -> str | None:
     if dt is None:
         return None
@@ -296,14 +442,121 @@ def _iso_utc(dt: datetime | None) -> str | None:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _iso_utc_ms(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    utc_dt = dt.astimezone(timezone.utc)
+    if utc_dt.microsecond:
+        return utc_dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{utc_dt.microsecond // 1000:03d}Z"
+    return utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _parse_dt(val: Any) -> datetime | None:
     if val is None:
         return None
     if isinstance(val, datetime):
         return val if val.tzinfo else val.replace(tzinfo=timezone.utc)
-    s = str(val).replace("Z", "+00:00")
-    dt = datetime.fromisoformat(s)
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    s = str(val).strip()
+    if not s:
+        return None
+    # Handle ISO-8601 and Niagara Java format e.g. "2026-12-13 21:05:04.648+0300"
+    iso_candidate = s.replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(iso_candidate)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        pass
+    for fmt in (
+        "%Y-%m-%d %H:%M:%S.%f%z",
+        "%Y-%m-%d %H:%M:%S%z",
+        "%Y-%m-%d %H:%M:%S.%f",
+        "%Y-%m-%d %H:%M:%S",
+    ):
+        try:
+            dt = datetime.strptime(s, fmt)
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def parse_niagara_raw_body(raw_body: bytes | str) -> list[dict[str, Any]]:
+    """Parse 1 or more JSON objects from a raw HTTP body.
+
+    Supports:
+      - Standard single JSON object `{...}`
+      - Concatenated dual-JSON stream `{...}{...}` (Niagara Format 4 Combined)
+      - NDJSON `{...}\\n{...}`
+      - JSON array `[{...}, {...}]`
+    """
+    text = raw_body.decode("utf-8-sig") if isinstance(raw_body, (bytes, bytearray)) else str(raw_body)
+    text = text.strip()
+    if not text:
+        raise ValueError("Empty Niagara request body.")
+
+    decoder = json.JSONDecoder()
+    idx = 0
+    length = len(text)
+    objects: list[dict[str, Any]] = []
+
+    while idx < length:
+        while idx < length and text[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        try:
+            parsed, end_idx = decoder.raw_decode(text, idx)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid JSON in Niagara payload at position {idx}: {exc.msg}") from exc
+        if isinstance(parsed, dict):
+            objects.append(parsed)
+        elif isinstance(parsed, list):
+            for item in parsed:
+                if isinstance(item, dict):
+                    objects.append(item)
+        else:
+            raise ValueError("Expected JSON object(s) in Niagara payload.")
+        idx = end_idx
+
+    if not objects:
+        raise ValueError("Niagara payload contained no JSON objects.")
+    return objects
+
+
+def _alarm_key_map(obj: dict[str, Any]) -> dict[str, Any]:
+    return {_normalize_field_key(str(k)): v for k, v in obj.items()}
+
+
+def is_niagara_alarm_object(obj: dict[str, Any]) -> bool:
+    """Return True if a JSON object matches Niagara's 10-field Alarm Record schema."""
+    km = _alarm_key_map(obj)
+    return "uuid" in km and any(k in km for k in ("source_name", "alarm_message", "source_state"))
+
+
+def _parse_bool(val: Any, default: bool = True) -> bool:
+    if isinstance(val, bool):
+        return val
+    if val is None or val == "":
+        return default
+    return str(val).strip().lower() in ("true", "1", "yes", "y")
+
+
+def _default_raw_value_for_alarm(spec: PointSpec, is_normal: bool, alarm_message: str) -> str:
+    if is_normal:
+        if spec.is_fire_point:
+            return "Normal"
+        if spec.field_name == "Fire_Alarm_Panel_Power_Status":
+            return "Power Available"
+        return "Phase Available"
+    if spec.is_fire_point:
+        return "In Fire"
+    if spec.field_name == "Fire_Alarm_Panel_Power_Status":
+        return "Power Loss"
+    if spec.field_name.startswith(("Main_SCECO_", "UPS_Output_")):
+        return "Phase Loss"
+    return alarm_message or "Fault"
 
 
 def resolve_school_def(identifier: str) -> SchoolDef | None:
@@ -394,7 +647,9 @@ def compute_derived_school_state(
     else:
         power_mode = "UNKNOWN"
 
-    if fire_alarm_active or power_mode in ("POWER_OUTAGE", "UPS_DEGRADED"):
+    if fire_alarm_active or power_mode in ("POWER_OUTAGE", "UPS_DEGRADED") or (
+        facp_power is not None and facp_power.status == "OFF"
+    ):
         overall_status = "CRITICAL"
     elif (
         power_mode == "ON_UPS_BATTERY"
@@ -574,9 +829,202 @@ class NiagaraService:
             )
         return blocks
 
+    def _serialize_alarm_row(
+        self,
+        row: dict[str, Any],
+        *,
+        deduplicated: bool = False,
+        mqtt_published_topics: list[str] | None = None,
+    ) -> NiagaraAlarmRecord:
+        src_name = str(row["source_name"])
+        pt_label, panel_grp, alert_cat, location, _ = classify_niagara_point(src_name)
+        sev_str = str(row.get("alarm_severity") or "Critical")
+        priority = "P1" if sev_str.lower() in ("critical", "high") else "P2"
+        return NiagaraAlarmRecord(
+            uuid=str(row["alarm_uuid"]),
+            school_id=str(row["school_id"]),
+            school_name=str(row["school_name"]),
+            sensor_id=str(row["sensor_id"]),
+            subsystem=str(row.get("subsystem") or "niagara_power"),
+            source_name=src_name,
+            point_label=pt_label,
+            panel_group=panel_grp,  # type: ignore[arg-type]
+            alert_category=alert_cat,  # type: ignore[arg-type]
+            priority=priority,
+            detected_by="Niagara",
+            location=location,
+            lifecycle_status="CLEARED" if str(row.get("lifecycle_status")).upper() == "CLEARED" else "ACTIVE",
+            source_state=str(row["source_state"]),
+            alarm_severity=sev_str,
+            alarm_message=str(row["alarm_message"]),
+            raised_message=row.get("raised_message"),
+            cleared_message=row.get("cleared_message"),
+            timestamp=_iso_utc_ms(_parse_dt(row["raised_time"])) or "",
+            normal_time=_iso_utc_ms(_parse_dt(row.get("normal_time"))),
+            duration_seconds=(
+                float(row["duration_seconds"]) if row.get("duration_seconds") is not None else None
+            ),
+            ack_state=str(row.get("ack_state") or "Unacked"),
+            ack_required=bool(row.get("ack_required", True)),
+            ack_time=_iso_utc_ms(_parse_dt(row.get("ack_time"))),
+            brick_equipment_uri=row.get("brick_equipment_uri"),
+            brick_point_uri=row.get("brick_point_uri"),
+            simulated=bool(row.get("is_simulated", False)),
+            transition_count=int(row.get("transition_count", 1)),
+            deduplicated=deduplicated,
+            mqtt_published_topics=list(mqtt_published_topics or []),
+        )
+
+    async def _ingest_alarm_object(
+        self,
+        raw_alarm: dict[str, Any],
+        *,
+        school: SchoolDef,
+        simulated: bool,
+        received_at: datetime,
+    ) -> tuple[NiagaraAlarmRecord, PointSpec, str]:
+        km = _alarm_key_map(raw_alarm)
+        alarm_uuid = str(km.get("uuid") or "").strip()
+        if not alarm_uuid:
+            raise ValueError("Niagara alarm record must include a non-empty 'uuid'.")
+
+        raw_source_name = str(km.get("source_name") or "").strip()
+        if not raw_source_name:
+            raise ValueError("Niagara alarm record must include 'source Name'.")
+
+        spec, is_dynamic = resolve_point_spec(raw_source_name)
+        sid = sensor_id_for(school, spec)
+        if is_dynamic:
+            self._dynamic_specs.setdefault(school.school_id, {})[spec.field_name] = spec
+
+        source_state = str(km.get("source_state") or "Offnormal").strip() or "Offnormal"
+        alarm_severity = str(km.get("alarm_severity") or spec.fault_severity.title()).strip() or "Critical"
+        alarm_message = str(km.get("alarm_message") or f"{spec.field_name}: {source_state}").strip()
+        ack_state = str(km.get("ack_state") or "Unacked").strip() or "Unacked"
+        ack_required = _parse_bool(km.get("ack_required"), default=True)
+
+        raised_dt = _parse_dt(km.get("timestamp")) or received_at
+        normal_time_raw = str(km.get("normal_time") or "").strip()
+        normal_dt = _parse_dt(normal_time_raw) if normal_time_raw else None
+        ack_time_raw = str(km.get("ack_time") or "").strip()
+        ack_dt = _parse_dt(ack_time_raw) if ack_time_raw else None
+
+        is_normal = source_state.lower() in ("normal", "ok", "clear", "cleared") or normal_dt is not None
+        lifecycle_status = "CLEARED" if is_normal else "ACTIVE"
+        duration_seconds: float | None = None
+        if normal_dt is not None:
+            duration_seconds = round(max(0.0, (normal_dt - raised_dt).total_seconds()), 2)
+
+        mapping = self.store.get_mapping(school.school_id, sid)
+        if mapping is None and is_dynamic:
+            mapping = build_dynamic_brick_mapping(school, spec, sid, self.settings.ontology_version)
+        equip_uri = mapping.get("brick_equipment_uri") if mapping else None
+        point_uri = (
+            (mapping.get("alarm_point_uri") or mapping.get("status_point_uri") or mapping.get("primary_point_uri"))
+            if mapping
+            else None
+        )
+
+        bronze_key = self.worker.bronze_writer.write_niagara_alarm_raw(
+            raw_alarm,
+            normal_dt or raised_dt,
+            f"{alarm_uuid}_{source_state}_{ack_state}",
+        )
+        inserted = self.store.insert_niagara_alarm_raw(
+            {
+                "alarm_uuid": alarm_uuid,
+                "school_id": school.school_id,
+                "sensor_id": sid,
+                "source_name": spec.field_name,
+                "source_state": source_state,
+                "alarm_severity": alarm_severity,
+                "alarm_message": alarm_message,
+                "alarm_timestamp": raised_dt,
+                "normal_time_raw": normal_time_raw,
+                "normal_time": normal_dt,
+                "ack_state": ack_state,
+                "ack_required": ack_required,
+                "ack_time": ack_dt,
+                "is_simulated": simulated,
+                "s3_object_key": bronze_key,
+                "raw_payload": raw_alarm,
+            }
+        )
+
+        if not inserted:
+            existing = self.store.get_niagara_alarm(alarm_uuid)
+            if existing is not None:
+                return self._serialize_alarm_row(existing, deduplicated=True), spec, source_state
+
+        merged = self.store.upsert_niagara_alarm(
+            {
+                "alarm_uuid": alarm_uuid,
+                "school_id": school.school_id,
+                "school_name": school.school_name,
+                "sensor_id": sid,
+                "subsystem": spec.subsystem,
+                "source_name": spec.field_name,
+                "lifecycle_status": lifecycle_status,
+                "source_state": source_state,
+                "alarm_severity": alarm_severity,
+                "alarm_message": alarm_message,
+                "raised_message": None if is_normal else alarm_message,
+                "cleared_message": alarm_message if is_normal else None,
+                "raised_time": raised_dt,
+                "normal_time": normal_dt,
+                "duration_seconds": duration_seconds,
+                "ack_state": ack_state,
+                "ack_required": ack_required,
+                "ack_time": ack_dt,
+                "brick_equipment_uri": equip_uri,
+                "brick_point_uri": point_uri,
+                "is_simulated": simulated,
+            }
+        )
+
+        record = self._serialize_alarm_row(merged, deduplicated=False)
+        alarm_topic = f"schools/{school.school_id}/power/alarms"
+        mqtt_payload = record.model_dump(mode="json", exclude={"deduplicated", "mqtt_published_topics"})
+        await self.mqtt.publish(alarm_topic, mqtt_payload, qos=1, retain=False)
+        record.mqtt_published_topics.append(alarm_topic)
+        return record, spec, source_state
+
+    async def ingest_raw_body(
+        self,
+        raw_body: bytes | str,
+        *,
+        school_override: str | None = None,
+        simulated: bool = False,
+        now: datetime | None = None,
+    ) -> NiagaraIngestResponse:
+        objects = parse_niagara_raw_body(raw_body)
+        if not simulated:
+            simulated = any(bool(obj.get("simulated", False)) for obj in objects)
+        return await self.ingest_objects(
+            objects,
+            school_override=school_override,
+            simulated=simulated,
+            now=now,
+        )
+
     async def ingest_payload(
         self,
         payload: dict[str, Any],
+        *,
+        school_override: str | None = None,
+        simulated: bool = False,
+        now: datetime | None = None,
+    ) -> NiagaraIngestResponse:
+        return await self.ingest_objects(
+            [payload],
+            school_override=school_override,
+            simulated=simulated,
+            now=now,
+        )
+
+    async def ingest_objects(
+        self,
+        objects: list[dict[str, Any]],
         *,
         school_override: str | None = None,
         simulated: bool = False,
@@ -586,10 +1034,79 @@ class NiagaraService:
         if received_at.tzinfo is None:
             received_at = received_at.replace(tzinfo=timezone.utc)
 
-        blocks = self._extract_school_blocks(payload, school_override=school_override)
+        snapshot_blocks: list[tuple[SchoolDef, dict[str, Any]]] = []
+        alarm_objects: list[dict[str, Any]] = []
+
+        for obj in objects:
+            if is_niagara_alarm_object(obj):
+                alarm_objects.append(obj)
+            else:
+                snapshot_blocks.extend(self._extract_school_blocks(obj, school_override=school_override))
+
+        if not snapshot_blocks and not alarm_objects:
+            raise ValueError(
+                "Unsupported Niagara payload: expected 'Boys_School'/'Girls_School' snapshot "
+                "and/or 10-field Niagara alarm record."
+            )
+
+        # Determine inferred school for combined {RealTime}{Alarm} payloads
+        snapshot_schools_by_id: dict[str, SchoolDef] = {s.school_id: s for s, _ in snapshot_blocks}
+        inferred_alarm_school: SchoolDef | None = None
+        if school_override:
+            inferred_alarm_school = resolve_school_def(school_override)
+            if inferred_alarm_school is None:
+                raise ValueError(f"Unknown Niagara school identifier '{school_override}'.")
+        elif len(snapshot_schools_by_id) == 1:
+            inferred_alarm_school = next(iter(snapshot_schools_by_id.values()))
+
+        # 1. Process all 10-field Niagara Alarm records first so active_alarm_count/uuid
+        #    are already up to date when building the school state snapshot below
+        alarm_results: list[NiagaraAlarmRecord] = []
+        schools_with_alarm_updates: set[str] = set()
+        standalone_synth_blocks: dict[str, tuple[SchoolDef, dict[str, Any]]] = {}
+
+        for raw_alarm in alarm_objects:
+            km = _alarm_key_map(raw_alarm)
+            explicit_school_raw = km.get("school_id") or km.get("school")
+            alarm_school = (
+                resolve_school_def(str(explicit_school_raw))
+                if explicit_school_raw
+                else inferred_alarm_school
+            )
+            if alarm_school is None:
+                raise ValueError(
+                    "Standalone Niagara alarm record has no school identifier. "
+                    "POST to /v1/niagara/power-status/MOE_BOYS_SCHOOL or /MOE_GIRLS_SCHOOL, "
+                    "or send combined with a Boys_School / Girls_School snapshot."
+                )
+
+            alarm_rec, spec, _state = await self._ingest_alarm_object(
+                raw_alarm,
+                school=alarm_school,
+                simulated=simulated,
+                received_at=received_at,
+            )
+            alarm_results.append(alarm_rec)
+            if not alarm_rec.deduplicated:
+                schools_with_alarm_updates.add(alarm_school.school_id)
+
+            # If this alarm arrived standalone (no paired RealTime snapshot for this school),
+            # also synthesize a single-point state update so power-status stays in sync
+            if alarm_school.school_id not in snapshot_schools_by_id:
+                synth_school, synth_map = standalone_synth_blocks.setdefault(
+                    alarm_school.school_id,
+                    (alarm_school, {}),
+                )
+                synth_map[spec.field_name] = _default_raw_value_for_alarm(
+                    spec,
+                    is_normal=(alarm_rec.lifecycle_status == "CLEARED"),
+                    alarm_message=alarm_rec.alarm_message,
+                )
+
+        all_blocks = list(snapshot_blocks) + list(standalone_synth_blocks.values())
         school_results: list[NiagaraIngestSchoolResult] = []
 
-        for school, status_obj in blocks:
+        for school, status_obj in all_blocks:
             self._hydrate_school_cache(school)
             prev_map = self._last_point_state.setdefault(school.school_id, {})
             dyn_map = self._dynamic_specs.setdefault(school.school_id, {})
@@ -680,7 +1197,7 @@ class NiagaraService:
             snapshot = self.get_school_status(school.school_id, now=received_at)
             mqtt_topics: list[str] = []
 
-            if changed_points or was_stale:
+            if changed_points or was_stale or (school.school_id in schools_with_alarm_updates):
                 status_topic = f"schools/{school.school_id}/power/status"
                 await self.mqtt.publish(
                     status_topic,
@@ -719,7 +1236,200 @@ class NiagaraService:
             received_at=_iso_utc(received_at) or "",
             is_simulated=simulated,
             schools=school_results,
+            alarms=alarm_results,
         )
+
+    def list_alarms(
+        self,
+        *,
+        school_id: str | None = None,
+        sensor_id: str | None = None,
+        active_only: bool = False,
+        source_state: str | None = None,
+        ack_state: str | None = None,
+        panel_group: str | None = None,
+        alert_category: str | None = None,
+        simulated: bool | None = None,
+        limit: int = 50,
+    ) -> list[NiagaraAlarmRecord]:
+        resolved_school_id = school_id
+        if school_id:
+            sdef = resolve_school_def(school_id)
+            resolved_school_id = sdef.school_id if sdef else school_id
+        rows = self.store.query_niagara_alarms(
+            school_id=resolved_school_id,
+            sensor_id=sensor_id,
+            active_only=active_only,
+            source_state=source_state,
+            ack_state=ack_state,
+            simulated=simulated,
+            limit=limit * 3 if (panel_group or alert_category) else limit,
+        )
+        records = [self._serialize_alarm_row(r) for r in rows]
+        if panel_group:
+            pg = panel_group.strip().lower()
+            records = [r for r in records if r.panel_group.lower() == pg]
+        if alert_category:
+            ac = alert_category.strip().upper()
+            records = [r for r in records if r.alert_category.upper() == ac]
+        return records[:limit]
+
+    @staticmethod
+    def summarize_open_alarm_sources(alarms: list[NiagaraAlarmRecord]) -> dict[str, Any]:
+        """Group open/unacknowledged alarms by (school_id, source_name) for D15.1.3 Open Alarm Sources."""
+        open_alarms = [
+            a
+            for a in alarms
+            if a.lifecycle_status == "ACTIVE" or (a.ack_required and a.ack_state.lower() != "acked")
+        ]
+        grouped: dict[tuple[str, str], list[NiagaraAlarmRecord]] = {}
+        for a in open_alarms:
+            grouped.setdefault((a.school_id, a.source_name), []).append(a)
+
+        open_sources: list[dict[str, Any]] = []
+        for (_sid, _src), items in grouped.items():
+            # Sort earliest first for `since`
+            items_sorted = sorted(items, key=lambda x: x.timestamp)
+            latest = items_sorted[-1]
+            unacked = [x for x in items_sorted if x.ack_state.lower() != "acked"]
+            has_active = any(x.lifecycle_status == "ACTIVE" for x in items_sorted)
+            open_sources.append(
+                {
+                    "school_id": latest.school_id,
+                    "school_name": latest.school_name,
+                    "point_label": latest.point_label or latest.source_name,
+                    "source_name": latest.source_name,
+                    "sensor_id": latest.sensor_id,
+                    "panel_group": latest.panel_group,
+                    "alert_category": latest.alert_category,
+                    "state": "Off normal" if has_active else "Normal",
+                    "lifecycle_status": "ACTIVE" if has_active else "CLEARED",
+                    "since": items_sorted[0].timestamp,
+                    "alarm_count": len(items_sorted),
+                    "unacked_count": len(unacked),
+                    "ack_state": "To acknowledge" if unacked else "Acknowledged",
+                    "alarm_uuids": [x.uuid for x in items_sorted],
+                    "latest_alarm_uuid": latest.uuid,
+                    "latest_message": latest.alarm_message,
+                }
+            )
+        order_idx = {spec.field_name: i for i, spec in enumerate(NIAGARA_POINT_SPECS)}
+        open_sources.sort(key=lambda x: (x["school_id"], order_idx.get(x["source_name"], 99), x["source_name"]))
+        unacked_total = sum(1 for a in open_alarms if a.ack_state.lower() != "acked")
+        return {
+            "open_sources_count": len(open_sources),
+            "open_alarms_count": len(open_alarms),
+            "unacked_count": unacked_total,
+            "open_sources": open_sources,
+        }
+
+    async def ack_alarm(
+        self,
+        alarm_uuid: str,
+        *,
+        acked_by: str = "operator",
+        note: str | None = None,
+    ) -> dict[str, Any]:
+        ts = datetime.now(timezone.utc)
+        updated = self.store.ack_niagara_alarm(alarm_uuid, ack_time=ts)
+        if updated is None:
+            raise KeyError(f"Niagara alarm '{alarm_uuid}' not found.")
+
+        alarm_topic = f"schools/{updated['school_id']}/power/alarms"
+        status_topic = f"schools/{updated['school_id']}/power/status"
+        record = self._serialize_alarm_row(updated, mqtt_published_topics=[alarm_topic, status_topic])
+        await self.mqtt.publish(
+            alarm_topic,
+            {
+                **record.model_dump(mode="json", exclude={"deduplicated", "mqtt_published_topics"}),
+                "acked_by": acked_by,
+                "ack_note": note,
+            },
+            qos=1,
+            retain=False,
+        )
+        try:
+            snap = self.get_school_status(str(updated["school_id"]), now=ts)
+            await self.mqtt.publish(status_topic, snap.model_dump(mode="json"), qos=1, retain=True)
+        except KeyError:
+            pass
+        return {
+            "status": "acknowledged",
+            "acked_by": acked_by,
+            "note": note,
+            "note_scope": "Acknowledged in CDE & broadcast to Digital Twin (does not push back to Niagara JACE).",
+            "alarm": record.model_dump(mode="json", exclude={"deduplicated"}),
+            "mqtt_published_topics": [alarm_topic, status_topic],
+        }
+
+    async def ack_all_alarms(
+        self,
+        *,
+        school_id: str | None = None,
+        panel_group: str | None = None,
+        acked_by: str = "operator",
+        note: str | None = None,
+    ) -> dict[str, Any]:
+        resolved_school_id = school_id
+        if school_id:
+            sdef = resolve_school_def(school_id)
+            resolved_school_id = sdef.school_id if sdef else school_id
+
+        source_names: set[str] | None = None
+        if panel_group:
+            pg = panel_group.strip().lower()
+            if pg in PANEL_GROUP_SOURCES:
+                source_names = PANEL_GROUP_SOURCES[pg]
+
+        ts = datetime.now(timezone.utc)
+        updated_rows = self.store.ack_all_niagara_alarms(
+            school_id=resolved_school_id,
+            source_names=source_names,
+            ack_time=ts,
+        )
+        mqtt_topics: list[str] = []
+        touched_schools: set[str] = set()
+        serialized: list[NiagaraAlarmRecord] = []
+
+        for row in updated_rows:
+            sid = str(row["school_id"])
+            touched_schools.add(sid)
+            alarm_topic = f"schools/{sid}/power/alarms"
+            rec = self._serialize_alarm_row(row, mqtt_published_topics=[alarm_topic])
+            serialized.append(rec)
+            await self.mqtt.publish(
+                alarm_topic,
+                {
+                    **rec.model_dump(mode="json", exclude={"deduplicated", "mqtt_published_topics"}),
+                    "acked_by": acked_by,
+                    "ack_note": note,
+                },
+                qos=1,
+                retain=False,
+            )
+            if alarm_topic not in mqtt_topics:
+                mqtt_topics.append(alarm_topic)
+
+        for sid in sorted(touched_schools):
+            status_topic = f"schools/{sid}/power/status"
+            try:
+                snap = self.get_school_status(sid, now=ts)
+                await self.mqtt.publish(status_topic, snap.model_dump(mode="json"), qos=1, retain=True)
+                mqtt_topics.append(status_topic)
+            except KeyError:
+                pass
+
+        return {
+            "status": "acknowledged_all",
+            "acknowledged_count": len(serialized),
+            "school_id": resolved_school_id,
+            "panel_group": panel_group,
+            "acked_by": acked_by,
+            "note": note,
+            "note_scope": "Acknowledged in CDE & broadcast to Digital Twin (does not push back to Niagara JACE).",
+            "alarms": [r.model_dump(mode="json", exclude={"deduplicated", "mqtt_published_topics"}) for r in serialized],
+            "mqtt_published_topics": mqtt_topics,
+        }
 
     def get_school_status(
         self,
@@ -738,6 +1448,15 @@ class NiagaraService:
         latest_rows = self.store.list_latest_statuses_by_school(school.school_id)
         by_sensor = {r["sensor_id"]: r for r in latest_rows}
 
+        active_alarms = self.store.query_niagara_alarms(
+            school_id=school.school_id,
+            active_only=True,
+            limit=100,
+        )
+        active_alarm_by_sensor: dict[str, dict[str, Any]] = {}
+        for al in active_alarms:
+            active_alarm_by_sensor.setdefault(str(al["sensor_id"]), al)
+
         points: dict[str, SchoolPointStatus] = {}
         latest_hb = self._last_heartbeat.get(school.school_id)
         latest_change = self._last_state_change.get(school.school_id)
@@ -748,6 +1467,7 @@ class NiagaraService:
             core_sids.add(sid)
             rec = by_sensor.get(sid)
             mapping = self.store.get_mapping(school.school_id, sid)
+            act_al = active_alarm_by_sensor.get(sid)
 
             if rec:
                 hb = _parse_dt(rec.get("last_heartbeat_at") or rec.get("last_event_time"))
@@ -770,6 +1490,8 @@ class NiagaraService:
                     or rec.get("alarm_point_uri")
                     or (mapping.get("primary_point_uri") if mapping else None),
                     last_event_time=_iso_utc(ev_t),
+                    active_alarm_uuid=str(act_al["alarm_uuid"]) if act_al else None,
+                    active_alarm_message=str(act_al["alarm_message"]) if act_al else None,
                 )
             else:
                 points[spec.field_name] = SchoolPointStatus(
@@ -782,6 +1504,8 @@ class NiagaraService:
                     brick_equipment_uri=mapping.get("brick_equipment_uri") if mapping else None,
                     brick_point_uri=mapping.get("primary_point_uri") if mapping else None,
                     last_event_time=None,
+                    active_alarm_uuid=str(act_al["alarm_uuid"]) if act_al else None,
+                    active_alarm_message=str(act_al["alarm_message"]) if act_al else None,
                 )
 
         # Include any dynamically ingested extra vendor points stored for this school
@@ -791,6 +1515,7 @@ class NiagaraService:
                 continue
             field_name = str(rec.get("panel_name") or sid[len(dyn_prefix):]).strip()
             spec = build_dynamic_point_spec(field_name)
+            act_al = active_alarm_by_sensor.get(sid)
             hb = _parse_dt(rec.get("last_heartbeat_at") or rec.get("last_event_time"))
             ev_t = _parse_dt(rec.get("last_event_time"))
             if hb and (latest_hb is None or hb > latest_hb):
@@ -808,6 +1533,8 @@ class NiagaraService:
                 brick_equipment_uri=rec.get("brick_equipment_uri"),
                 brick_point_uri=rec.get("status_point_uri") or rec.get("alarm_point_uri"),
                 last_event_time=_iso_utc(ev_t),
+                active_alarm_uuid=str(act_al["alarm_uuid"]) if act_al else None,
+                active_alarm_message=str(act_al["alarm_message"]) if act_al else None,
             )
 
         threshold = timedelta(seconds=self.settings.niagara_stale_threshold_seconds)
@@ -820,15 +1547,46 @@ class NiagaraService:
             points, is_stale=is_stale
         )
 
+        # Build recent COV status changes feed (D15.2.3 / D15.3.3 STATUS CHANGES timeline)
+        sensor_to_field = {sensor_id_for(school, sp): sp.field_name for sp in NIAGARA_POINT_SPECS}
+        recent_rows, _ = self.store.query_power_events(school_id=school.school_id, limit=12)
+        recent_changes: list[dict[str, Any]] = []
+        for ev in recent_rows:
+            ev_sid = str(ev.get("sensor_id") or "")
+            field_k = sensor_to_field.get(ev_sid) or str(ev.get("panel_name") or ev_sid)
+            pt_label, panel_grp, _, _, _ = classify_niagara_point(field_k)
+            raw_txt = ev.get("vendor_raw_value") or str(ev.get("power_status") or "UNKNOWN")
+            recent_changes.append(
+                {
+                    "event_time": _iso_utc(_parse_dt(ev.get("event_time"))),
+                    "point_key": field_k,
+                    "point_label": pt_label,
+                    "panel_group": panel_grp,
+                    "sensor_id": ev_sid,
+                    "status": str(ev.get("power_status") or "UNKNOWN"),
+                    "raw": ev.get("vendor_raw_value"),
+                    "severity": str(ev.get("severity") or "INFO"),
+                    "summary": f"{pt_label}: {raw_txt}",
+                }
+            )
+
         return SchoolPowerStatusResponse(
             school_id=school.school_id,
             school_name=school.school_name,
             overall_status=overall_status,
             power_mode=power_mode,
             fire_alarm_active=fire_alarm_active,
+            active_alarm_count=len(active_alarms),
             is_stale=is_stale,
             last_heartbeat_at=_iso_utc(latest_hb),
             last_state_change_at=_iso_utc(latest_change),
+            data_room={
+                "sensor_code": "PMS01",
+                "location": "GF electrical and server room",
+                "note": "Status only, no meter readings",
+            },
+            panels=build_school_panels(points, is_stale=is_stale),
+            recent_status_changes=recent_changes,
             points=points,
         )
 

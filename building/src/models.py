@@ -148,6 +148,8 @@ class SchoolPointStatus(BaseModel):
     brick_equipment_uri: str | None = None
     brick_point_uri: str | None = None
     last_event_time: str | None = None
+    active_alarm_uuid: str | None = None
+    active_alarm_message: str | None = None
 
 
 class SchoolPowerStatusResponse(BaseModel):
@@ -156,10 +158,65 @@ class SchoolPowerStatusResponse(BaseModel):
     overall_status: Literal["NORMAL", "WARNING", "CRITICAL", "OFFLINE"]
     power_mode: Literal["MAINS", "ON_UPS_BATTERY", "UPS_DEGRADED", "POWER_OUTAGE", "UNKNOWN"]
     fire_alarm_active: bool
+    active_alarm_count: int = 0
     is_stale: bool
     last_heartbeat_at: str | None = None
     last_state_change_at: str | None = None
+    data_room: dict[str, Any] = Field(default_factory=dict)
+    panels: dict[str, Any] = Field(default_factory=dict)
+    recent_status_changes: list[dict[str, Any]] = Field(default_factory=list)
     points: dict[str, SchoolPointStatus]
+
+
+class NiagaraAlarmRecord(BaseModel):
+    uuid: str
+    school_id: str
+    school_name: str
+    sensor_id: str
+    subsystem: str
+    source_name: str
+    point_label: str | None = None
+    panel_group: Literal["mains", "ups_output", "fire_alarm_panel", "other"] = "other"
+    alert_category: Literal[
+        "MAINS_POWER_LOSS",
+        "UPS_OUTPUT_LOSS",
+        "FIRE_ALARM",
+        "FACP_POWER_LOSS",
+        "CUSTOM",
+    ] = "CUSTOM"
+    priority: str = "P1"
+    detected_by: str = "Niagara"
+    location: str | None = None
+    lifecycle_status: Literal["ACTIVE", "CLEARED"]
+    source_state: str
+    alarm_severity: str
+    alarm_message: str
+    raised_message: str | None = None
+    cleared_message: str | None = None
+    timestamp: str
+    normal_time: str | None = None
+    duration_seconds: float | None = None
+    ack_state: str = "Unacked"
+    ack_required: bool = True
+    ack_time: str | None = None
+    brick_equipment_uri: str | None = None
+    brick_point_uri: str | None = None
+    simulated: bool = False
+    transition_count: int = 1
+    deduplicated: bool = False
+    mqtt_published_topics: list[str] = Field(default_factory=list)
+
+
+class NiagaraAlarmAckRequest(BaseModel):
+    acked_by: str = Field(default="operator", min_length=1, max_length=128)
+    note: str | None = Field(default=None, max_length=500)
+
+
+class NiagaraAlarmAckAllRequest(BaseModel):
+    school_id: str | None = Field(default=None, max_length=64)
+    panel_group: Literal["mains", "ups_output", "fire_alarm_panel", "other"] | None = None
+    acked_by: str = Field(default="operator", min_length=1, max_length=128)
+    note: str | None = Field(default=None, max_length=500)
 
 
 class NiagaraIngestSchoolResult(BaseModel):
@@ -178,7 +235,8 @@ class NiagaraIngestResponse(BaseModel):
     status: Literal["accepted"] = "accepted"
     received_at: str
     is_simulated: bool = False
-    schools: list[NiagaraIngestSchoolResult]
+    schools: list[NiagaraIngestSchoolResult] = Field(default_factory=list)
+    alarms: list[NiagaraAlarmRecord] = Field(default_factory=list)
 
 
 class HikvisionDoorControlRequest(BaseModel):
@@ -210,3 +268,115 @@ class HikvisionWebhookResponse(BaseModel):
     is_history: bool = False
     is_simulated: bool = False
     events: list[HikvisionEventResult]
+
+
+class SignageAlertAckInfo(BaseModel):
+    acked_by: str
+    acked_at: str
+    note: str | None = None
+    acked_alert_count: int = 0
+
+
+class SignagePlayerMetadata(BaseModel):
+    screen_code: str | None = None
+    floor: str | None = None
+    location: str | None = None
+    zone: str | None = None
+    hardware_label: str | None = None
+    nearest_camera_id: str | None = None
+    plan_x: float | None = None
+    plan_y: float | None = None
+    updated_at: str | None = None
+
+
+class SignagePlayerMetadataRequest(BaseModel):
+    screen_code: str | None = Field(default=None, max_length=64)
+    floor: str | None = Field(default=None, max_length=32)
+    location: str | None = Field(default=None, max_length=160)
+    zone: str | None = Field(default=None, max_length=160)
+    hardware_label: str | None = Field(default=None, max_length=160)
+    nearest_camera_id: str | None = Field(default=None, max_length=64)
+    plan_x: float | None = None
+    plan_y: float | None = None
+
+
+class SignagePlayerStatus(BaseModel):
+    player_id: int
+    name: str
+    serial_number: str | None = None
+    group_id: int | None = None
+    group_name: str | None = None
+    plan: str | None = None
+    active: bool = False
+    connectivity_status: Literal["ONLINE", "ALERT", "OFFLINE", "NEVER_CONNECTED"] = "OFFLINE"
+    last_contact_at: str | None = None
+    last_report_seconds_ago: int | None = None
+    alert_count: int = 0
+    showing_alert: bool = False
+    current_playlist: str | None = None
+    now_showing: str | None = None
+    active_playlist_id: int | None = None
+    preview_url: str | None = None
+    supports_trigger: bool = False
+    latitude: float | None = None
+    longitude: float | None = None
+    has_coordinates: bool = False
+    source: str = "Digital signage (Navori)"
+    lld_metadata: SignagePlayerMetadata | None = None
+    local_ack: SignageAlertAckInfo | None = None
+    updated_at: str | None = None
+
+
+class SignageFleetSnapshot(BaseModel):
+    updated_at: str
+    total_count: int
+    online_count: int = 0
+    offline_count: int = 0
+    showing_alert_count: int = 0
+    routine_content_count: int = 0
+    mapped_count: int
+    unmapped_count: int
+    active_count: int
+    alerting_count: int
+    floors: list[str] = Field(default_factory=list)
+    players: list[SignagePlayerStatus]
+
+
+class SignagePlaylistContentItem(BaseModel):
+    id: int | None = None
+    content_id: int | None = None
+    index: int = 0
+    type: str = "Media"
+
+
+class SignagePlaylistItem(BaseModel):
+    playlist_id: int
+    group_id: int | None = None
+    name: str
+    color: str | None = None
+    priority_option: str | None = None
+    mute: bool = True
+    content_items: list[SignagePlaylistContentItem] = Field(default_factory=list)
+    tickers: list[dict[str, Any]] = Field(default_factory=list)
+    has_preview: bool = False
+    preview_url: str | None = None
+
+
+class SignagePlaylistLoopItem(BaseModel):
+    position: int
+    playlist_id: int
+    name: str
+    state: Literal["Playing", "Next", "In the loop"]
+    content_count: int = 0
+    preview_url: str | None = None
+
+
+class SignageTriggerRequest(BaseModel):
+    action: Literal["Once", "Release"] = "Once"
+    playlist_id: int | None = Field(default=None, description="Required when action='Once'")
+    operator: str | None = Field(default="operator", max_length=128)
+
+
+class SignageAlertAckRequest(BaseModel):
+    acked_by: str = Field(default="operator", min_length=1, max_length=128)
+    note: str | None = Field(default=None, max_length=500)

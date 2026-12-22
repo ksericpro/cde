@@ -297,6 +297,8 @@
     .tag-REST { color: #60a5fa; }
     .tag-MQ-SNAP { color: #00e5ff; }
     .tag-MQ-EVT { color: #fbbf24; }
+    .tag-MQ-ALM { color: #fb7185; }
+    .tag-MQ-SGN { color: #2dd4bf; }
     .tag-MQ-ACS { color: #38bdf8; }
     .tag-SIM { color: #c084fc; }
     .tag-ERR { color: #f87171; }
@@ -381,6 +383,11 @@
       <!-- Populated dynamically for MOE_BOYS_SCHOOL and MOE_GIRLS_SCHOOL -->
     </section>
 
+    <!-- Fleet-Wide Navori Digital Signage Panel (School-Agnostic) -->
+    <section class="school-card" id="signagePanel">
+      <!-- Populated dynamically from GET /v1/signage/players + /v1/signage/playlists & MQ signage/# -->
+    </section>
+
     <!-- Live Event & Protocol Log -->
     <section class="log-panel">
       <div class="log-head">
@@ -413,7 +420,12 @@
 
     const stateBySchool = {};
     const accessBySchool = {};
+    const alarmsBySchool = {}; // school_id -> Map<uuid, alarm>
+    const lastSimAlarmUuid = {};
     const lastSourceBySchool = {};
+    let signageFleet = null;
+    let signagePlaylists = [];
+    let signageLastSource = "Waiting for REST init";
     let mqttClient = null;
     let reconcileTimer = null;
     let reconcileCountdown = 0;
@@ -605,6 +617,33 @@
         `;
       }).join("");
 
+      const alarmMap = alarmsBySchool[schoolDef.id] || new Map();
+      const alarmList = Array.from(alarmMap.values()).slice(0, 6);
+      const activeNiagaraAlarms = alarmList.filter(a => a.lifecycle_status === "ACTIVE").length;
+      const unackedNiagaraAlarms = alarmList.filter(a => String(a.ack_state || "").toLowerCase() !== "acked").length;
+      const alarmsHtml = alarmList.length
+        ? alarmList.map(a => {
+            const isAct = a.lifecycle_status === "ACTIVE";
+            const isAcked = String(a.ack_state || "").toLowerCase() === "acked";
+            const durTxt = a.duration_seconds != null ? ` · ${a.duration_seconds}s` : "";
+            const subLine = isAct
+              ? `${a.point_label || a.source_name} (${a.source_name}) · ${a.ack_state} · uuid:${String(a.uuid).slice(0, 8)}…`
+              : `${a.point_label || a.source_name} · Raised: "${a.raised_message || a.alarm_message}"${durTxt} · ${a.ack_state}`;
+            return `
+              <div class="door-card ${isAct ? 'door-crit' : ''}" title="uuid: ${esc(a.uuid)} | ${esc(a.brick_equipment_uri || '')}">
+                <div class="point-left">
+                  <div class="point-name">${esc(a.alarm_message)}</div>
+                  <div class="point-raw">${esc(subLine)}</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  ${isAcked ? '<span class="pill pill-slate">Acked</span>' : `<button class="btn btn-emerald" onclick="ackNiagaraAlarm('${esc(a.uuid)}')">Ack</button>`}
+                  <span class="point-status ${isAct ? 'st-ALARM' : 'st-NORMAL'}">${esc(a.lifecycle_status)}</span>
+                </div>
+              </div>
+            `;
+          }).join("")
+        : `<div class="door-card"><div class="point-left"><div class="point-name">No Niagara alarm records yet</div><div class="point-raw">Reconciled via GET /v1/niagara/alarms &amp; live MQ schools/+/power/alarms</div></div><span class="point-status st-UNKNOWN">NONE</span></div>`;
+
       const doors = curAccess?.doors || [];
       const doorsHtml = doors.length
         ? doors.map(d => {
@@ -649,10 +688,24 @@
           <span class="sim-label">Simulate Power (POST /v1/niagara/power-status):</span>
           <div class="sim-buttons">
             <button class="btn btn-emerald" onclick="simulateScenario('${schoolDef.vendorKey}', 'normal')">Normal</button>
-            <button class="btn btn-amber" onclick="simulateScenario('${schoolDef.vendorKey}', 'sceco_fail')">SCECO L1 Fail</button>
+            <button class="btn btn-amber" onclick="simulateScenario('${schoolDef.vendorKey}', 'sceco_fail')">Phase Loss</button>
             <button class="btn btn-danger" onclick="simulateScenario('${schoolDef.vendorKey}', 'ups_fail')">UPS Outage</button>
-            <button class="btn btn-danger" onclick="simulateScenario('${schoolDef.vendorKey}', 'fire')">Fire Alarm</button>
+            <button class="btn btn-danger" onclick="simulateScenario('${schoolDef.vendorKey}', 'fire')">In Fire</button>
+            <button class="btn btn-danger" onclick="simulateCombinedAlarm('${schoolDef.id}', '${schoolDef.vendorKey}', 'Offnormal')">Combined Alarm</button>
+            <button class="btn btn-emerald" onclick="simulateCombinedAlarm('${schoolDef.id}', '${schoolDef.vendorKey}', 'Normal')">Clear Alarm</button>
           </div>
+        </div>
+
+        <div class="access-section">
+          <div class="access-head">
+            <h3>
+              Niagara Open Alarm Sources (D15.1.3)
+              <span class="pill ${activeNiagaraAlarms > 0 ? 'pill-red' : 'pill-green'}">${activeNiagaraAlarms > 0 ? activeNiagaraAlarms + ' ACTIVE' : 'CLEAR'}</span>
+              ${unackedNiagaraAlarms > 0 ? `<button class="btn btn-emerald" style="margin-left:6px;" onclick="ackAllNiagaraAlarms('${schoolDef.id}')">✓ Acknowledge All (${unackedNiagaraAlarms})</button>` : ''}
+            </h3>
+            <span class="sim-label">${alarmList.length} tracked · MQ: schools/${schoolDef.id}/power/alarms</span>
+          </div>
+          <div class="doors-grid">${alarmsHtml}</div>
         </div>
 
         <div class="access-section">
@@ -677,8 +730,95 @@
       `;
     }
 
+    function renderSignagePanel(flash = false) {
+      const panel = document.getElementById("signagePanel");
+      if (!panel) return;
+      const esc = (s) => String(s ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[ch]));
+      const baseUrl = document.getElementById("apiBaseUrl").value.trim().replace(/\/+$/, "");
+      const f = signageFleet || {
+        total_count: 0, online_count: 0, offline_count: 0,
+        showing_alert_count: 0, routine_content_count: 0,
+        mapped_count: 0, unmapped_count: 0, active_count: 0, alerting_count: 0, floors: [], players: []
+      };
+      panel.className = `school-card ${f.showing_alert_count > 0 ? "status-WARNING" : "status-NORMAL"}`;
+      if (flash) {
+        void panel.offsetWidth;
+        panel.classList.add("mq-flash");
+      }
+
+      const plOptions = signagePlaylists.length
+        ? signagePlaylists.map(pl => `<option value="${pl.playlist_id}">${esc(pl.name)} (ID ${pl.playlist_id})</option>`).join("")
+        : `<option value="">No playlists synced yet</option>`;
+
+      const playersHtml = (f.players || []).length
+        ? f.players.map(p => {
+            const isOnline = p.connectivity_status === "ONLINE" || p.connectivity_status === "ALERT";
+            const stCls = p.connectivity_status === "ONLINE" ? "st-ON" : p.connectivity_status === "ALERT" ? "st-ALARM" : "st-UNKNOWN";
+            const meta = p.lld_metadata || {};
+            const codeBadge = meta.screen_code ? `[${esc(meta.screen_code)}] ` : "";
+            const floorTxt = meta.floor ? `Floor ${meta.floor}` : (p.has_coordinates ? `GPS ${p.latitude}, ${p.longitude}` : "NO PIN");
+            const locTxt = meta.location ? ` · ${meta.location}` : "";
+            const nowTxt = isOnline ? (p.now_showing || "—") : "NO SIGNAL (Offline)";
+            const ackTxt = p.local_ack ? ` · Acked by ${p.local_ack.acked_by}` : "";
+            const trigDisabled = p.supports_trigger ? "" : "disabled title='TriggerAddon=false on this player'";
+            const thumbHtml = (isOnline && p.preview_url)
+              ? `<img src="${esc(baseUrl + p.preview_url)}" alt="${esc(p.name)}" style="width:72px;height:44px;object-fit:cover;border-radius:6px;border:1px solid rgba(52,211,153,0.4);" />`
+              : `<div style="width:72px;height:44px;border-radius:6px;background:rgba(2,6,23,0.9);border:1px solid rgba(148,163,184,0.2);display:flex;align-items:center;justify-content:center;font-size:0.62rem;font-family:var(--font-mono);color:${isOnline ? '#94a3b8' : '#f87171'};">${isOnline ? 'NO PREV' : 'NO SIGNAL'}</div>`;
+            return `
+              <div class="door-card ${p.alert_count > 0 ? 'door-crit' : ''}">
+                <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+                  ${thumbHtml}
+                  <div class="point-left">
+                    <div class="point-name">${codeBadge}${esc(p.name)} <span style="color:#64748b;font-weight:400;">(ID ${p.player_id} · ${esc(p.group_name || "No Group")})</span></div>
+                    <div class="point-raw">${esc(floorTxt)}${esc(locTxt)} · Now: ${esc(nowTxt)} · Alerts: ${p.alert_count}${esc(ackTxt)}</div>
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <button class="btn" onclick="inspectSignagePlayer(${p.player_id})">Inspect</button>
+                  <button class="btn" onclick="ackSignageAlert(${p.player_id})">Ack Local</button>
+                  <button class="btn btn-emerald" ${trigDisabled} onclick="triggerSignage(${p.player_id}, 'Once')">Once</button>
+                  <button class="btn btn-amber" ${trigDisabled} onclick="triggerSignage(${p.player_id}, 'Release')">Release</button>
+                  <span class="point-status ${stCls}">${esc(p.connectivity_status)}</span>
+                </div>
+              </div>
+            `;
+          }).join("")
+        : `<div class="door-card"><div class="point-left"><div class="point-name">No Navori signage players loaded yet</div><div class="point-raw">Click "Sync Live Navori" or "Simulate Signage Fleet" below to populate players &amp; playlists</div></div><span class="point-status st-UNKNOWN">IDLE</span></div>`;
+
+      panel.innerHTML = `
+        <div class="school-head">
+          <div class="school-title">
+            <h2>
+              Navori QL Digital Signage Fleet (D16.1 / D16.2)
+              <span class="pill pill-cyan">SCREENS: ${f.total_count}</span>
+              <span class="pill pill-green">ONLINE: ${f.online_count ?? f.active_count} (${f.offline_count ?? 0} offline)</span>
+              <span class="pill ${f.showing_alert_count > 0 ? 'pill-red' : 'pill-slate'}">ALERT: ${f.showing_alert_count ?? f.alerting_count}</span>
+              <span class="pill pill-green">ROUTINE: ${f.routine_content_count ?? 0}</span>
+            </h2>
+            <div class="school-meta">
+              <span>Source: ${esc(signageLastSource)}</span>
+              <span>Mapped: ${f.mapped_count} / No Pin: ${f.unmapped_count}</span>
+              <span>Playlists: ${signagePlaylists.length}</span>
+              <span>MQ: signage/status &amp; signage/playlists</span>
+            </div>
+          </div>
+          <div class="school-badges">
+            <button class="btn btn-primary" onclick="syncSignageLive()">Sync Live Navori</button>
+            <button class="btn" onclick="simulateSignageFleet()">Simulate Signage Fleet</button>
+          </div>
+        </div>
+        <div class="sim-strip" style="border-top:none;padding-top:0;">
+          <span class="sim-label">Test Playlist for TriggerContent (Once):</span>
+          <select id="signagePlaylistSelect" style="background:rgba(2,6,23,0.75);color:#f8fafc;border:1px solid rgba(148,163,184,0.25);border-radius:8px;padding:6px 10px;font-family:var(--font-mono);font-size:0.75rem;min-width:280px;">${plOptions}</select>
+        </div>
+        <div class="doors-grid">${playersHtml}</div>
+        <div id="signageDetailDrawer" style="margin-top:10px;display:none;"></div>
+      `;
+    }
+
     function renderInitialPlaceholders() {
       SCHOOLS.forEach(s => renderSchoolCard(s, null, "Waiting for REST init"));
+      renderSignagePanel(false);
     }
 
     function getRestHeaders(includeJson = false) {
@@ -689,28 +829,51 @@
       return headers;
     }
 
-    // TIER 2: Initialize / Reconcile Power + Hikvision Access from CDE REST API
+    // TIER 2: Initialize / Reconcile Power + Niagara Alarms + Hikvision Access from CDE REST API
     async function fetchInitialFromRest(reason = "boot") {
       const baseUrl = document.getElementById("apiBaseUrl").value.trim().replace(/\/+$/, "");
       const powerUrl = `${baseUrl}/v1/schools/power-status`;
+      const alarmsUrl = `${baseUrl}/v1/niagara/alarms?limit=30`;
       const accessUrl = `${baseUrl}/v1/hikvision/doors/status`;
+      const signageUrl = `${baseUrl}/v1/signage/players`;
+      const playlistsUrl = `${baseUrl}/v1/signage/playlists`;
       setRestIndicator("warn", reason === "boot" ? "Initializing..." : "Syncing...");
       try {
-        const [powerResp, accessResp] = await Promise.all([
+        const [powerResp, alarmsResp, accessResp, signageResp, playlistsResp] = await Promise.all([
           fetch(powerUrl, { headers: getRestHeaders(false) }),
+          fetch(alarmsUrl, { headers: getRestHeaders(false) }).catch(() => null),
           fetch(accessUrl, { headers: getRestHeaders(false) }).catch(() => null),
+          fetch(signageUrl, { headers: getRestHeaders(false) }).catch(() => null),
+          fetch(playlistsUrl, { headers: getRestHeaders(false) }).catch(() => null),
         ]);
         if (!powerResp.ok) {
           const errText = await powerResp.text();
           throw new Error(`HTTP ${powerResp.status}: ${errText.slice(0, 140)}`);
         }
         const powerData = await powerResp.json();
+        if (alarmsResp && alarmsResp.ok) {
+          const alarmsData = await alarmsResp.json();
+          SCHOOLS.forEach(s => { alarmsBySchool[s.id] = new Map(); });
+          (alarmsData.alarms || []).forEach(al => {
+            if (!alarmsBySchool[al.school_id]) alarmsBySchool[al.school_id] = new Map();
+            alarmsBySchool[al.school_id].set(al.uuid, al);
+          });
+        }
         if (accessResp && accessResp.ok) {
           const accessData = await accessResp.json();
           (accessData.schools || []).forEach(a => {
             accessBySchool[a.school_id] = a;
           });
         }
+        if (signageResp && signageResp.ok) {
+          signageFleet = await signageResp.json();
+          signageLastSource = reason === "boot" ? "REST Boot" : "REST Reconcile";
+        }
+        if (playlistsResp && playlistsResp.ok) {
+          const plData = await playlistsResp.json();
+          signagePlaylists = plData.playlists || [];
+        }
+        renderSignagePanel(false);
         const schools = powerData.schools || [];
         schools.forEach(snap => {
           const def = SCHOOLS.find(s => s.id === snap.school_id);
@@ -721,7 +884,7 @@
         setRestIndicator("ok", `Synced (${nowTimeStr()})`);
         appendLog(
           "REST",
-          `GET /v1/schools/power-status + /v1/hikvision/doors/status (${reason}) -> hydrated ${schools.length} schools.`
+          `GET /v1/schools/power-status + /v1/niagara/alarms + /v1/hikvision/doors/status (${reason}) -> hydrated ${schools.length} schools.`
         );
       } catch (err) {
         setRestIndicator("err", "Failed");
@@ -759,9 +922,11 @@
         setMqIndicator("ok", "Connected (WSS/WS)");
         const topics = [
           "schools/+/power/status",
+          "schools/+/power/alarms",
           "schools/+/power/+/events",
           "schools/+/access/status",
           "schools/+/access/+/events",
+          "signage/#",
         ];
         appendLog("SYS", "Connected to Mosquitto! Subscribing to Power & Access topics (QoS 1).");
         mqttClient.subscribe(topics, { qos: 1 }, (err, granted) => {
@@ -787,8 +952,39 @@
             }
             appendLog(
               "MQ-SNAP",
-              `${topic}${retainNote} -> ${schoolId} overall=${msg.overall_status}, power_mode=${msg.power_mode}, fire=${msg.fire_alarm_active}, stale=${msg.is_stale}`
+              `${topic}${retainNote} -> ${schoolId} overall=${msg.overall_status}, power_mode=${msg.power_mode}, fire=${msg.fire_alarm_active}, alarms=${msg.active_alarm_count ?? 0}, stale=${msg.is_stale}`
             );
+          } else if (topic.endsWith("/power/alarms")) {
+            const schoolId = msg.school_id;
+            if (!alarmsBySchool[schoolId]) alarmsBySchool[schoolId] = new Map();
+            const map = alarmsBySchool[schoolId];
+            // Move updated uuid to top of map while correlating in-place
+            map.delete(msg.uuid);
+            const entries = [[msg.uuid, msg], ...Array.from(map.entries())];
+            alarmsBySchool[schoolId] = new Map(entries.slice(0, 20));
+            const def = SCHOOLS.find(s => s.id === schoolId);
+            if (def) {
+              renderSchoolCard(def, undefined, "MQ Live Push (Alarm)", true);
+            }
+            const dur = msg.duration_seconds != null ? ` duration=${msg.duration_seconds}s` : "";
+            appendLog(
+              "MQ-ALM",
+              `${topic} -> [${msg.lifecycle_status}/${msg.source_state}] ${msg.sensor_id} uuid=${String(msg.uuid).slice(0, 8)}… "${msg.alarm_message}"${dur}`
+            );
+          } else if (topic === "signage/status") {
+            signageFleet = msg;
+            signageLastSource = packet?.retain ? "MQ Retained" : "MQ Live Push";
+            renderSignagePanel(true);
+            appendLog(
+              "MQ-SGN",
+              `${topic}${retainNote} -> total=${msg.total_count}, mapped=${msg.mapped_count}, no_pin=${msg.unmapped_count}, alerts=${msg.alerting_count}`
+            );
+          } else if (topic === "signage/playlists") {
+            signagePlaylists = msg.playlists || [];
+            renderSignagePanel(true);
+            appendLog("MQ-SGN", `${topic}${retainNote} -> updated ${msg.count} playlists`);
+          } else if (topic.startsWith("signage/players/")) {
+            appendLog("MQ-SGN", `${topic} -> [${msg.event_type}] ${msg.message}`);
           } else if (topic.endsWith("/access/status")) {
             const schoolId = msg.school_id;
             accessBySchool[schoolId] = msg;
@@ -884,16 +1080,16 @@
         Fire_Alarm_Panel_Power_Status: "Power Available",
       };
       if (mode === "sceco_fail") {
-        statusObj.Main_SCECO_Input_L1 = "Phase Failure";
+        statusObj.Main_SCECO_Input_L1 = "Phase Loss";
       } else if (mode === "ups_fail") {
-        statusObj.Main_SCECO_Input_L1 = "Phase Failure";
-        statusObj.Main_SCECO_Input_L2 = "Phase Failure";
-        statusObj.Main_SCECO_Input_L3 = "Phase Failure";
-        statusObj.UPS_Output_L1 = "Phase Failure";
-        statusObj.UPS_Output_L2 = "Phase Failure";
-        statusObj.UPS_Output_L3 = "Phase Failure";
+        statusObj.Main_SCECO_Input_L1 = "Phase Loss";
+        statusObj.Main_SCECO_Input_L2 = "Phase Loss";
+        statusObj.Main_SCECO_Input_L3 = "Phase Loss";
+        statusObj.UPS_Output_L1 = "Phase Loss";
+        statusObj.UPS_Output_L2 = "Phase Loss";
+        statusObj.UPS_Output_L3 = "Phase Loss";
       } else if (mode === "fire") {
-        statusObj.Fire_Alarm_Status = "Alarm";
+        statusObj.Fire_Alarm_Status = "In Fire";
       }
 
       const payload = { [vendorKey]: { "System Status": statusObj } };
@@ -914,6 +1110,61 @@
         );
       } catch (err) {
         appendLog("ERR", `Simulate POST failed: ${err.message}`);
+      }
+    }
+
+    // Simulate Niagara Format 4 Combined concatenated `{RealTime}{Alarm}` body
+    async function simulateCombinedAlarm(schoolId, vendorKey, state) {
+      const isClear = state === "Normal";
+      const uuid = (isClear && lastSimAlarmUuid[schoolId])
+        ? lastSimAlarmUuid[schoolId]
+        : (crypto.randomUUID ? crypto.randomUUID() : `sim-alm-${Date.now()}`);
+      lastSimAlarmUuid[schoolId] = uuid;
+
+      const nowStr = new Date().toISOString().replace("T", " ").replace("Z", "+0000");
+      const statusObj = {
+        Main_SCECO_Input_L1: "Phase Available",
+        Main_SCECO_Input_L2: "Phase Available",
+        Main_SCECO_Input_L3: "Phase Available",
+        UPS_Output_L1: "Phase Available",
+        UPS_Output_L2: "Phase Available",
+        UPS_Output_L3: "Phase Available",
+        Fire_Alarm_Status: "Normal",
+        Fire_Alarm_Panel_Power_Status: isClear ? "Power Available" : "Power Loss",
+      };
+      const realtimePart = JSON.stringify({ [vendorKey]: { "System Status": statusObj } });
+      const alarmPart = JSON.stringify({
+        timestamp: nowStr,
+        uuid,
+        "source Name": "Fire_Alarm_Panel_Power_Status",
+        "alarm Message": isClear ? "Fire Alarm Panel Power Back To Normal" : "Fire Alarm Panel Power is in Loss!",
+        "alarm Severity": "Critical",
+        "source State": state,
+        "normal Time": isClear ? nowStr : "",
+        "ack State": "Unacked",
+        "ack Required": true,
+        "ack Time": "",
+      });
+      // Exact Niagara Format 4: two concatenated JSON objects with no comma/brackets
+      const combinedBody = realtimePart + alarmPart;
+
+      const baseUrl = document.getElementById("apiBaseUrl").value.trim().replace(/\/+$/, "");
+      const url = `${baseUrl}/v1/niagara/power-status`;
+      try {
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: getRestHeaders(true),
+          body: combinedBody,
+        });
+        const body = await resp.json();
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${JSON.stringify(body)}`);
+        const al = body.alarms?.[0];
+        appendLog(
+          "SIM",
+          `POST Combined {RealTime}{Alarm} (${vendorKey}, ${state}) -> uuid=${String(al?.uuid).slice(0, 8)}… lifecycle=${al?.lifecycle_status} (watching MQ power/status & power/alarms...)`
+        );
+      } catch (err) {
+        appendLog("ERR", `Simulate Combined POST failed: ${err.message}`);
       }
     }
 
@@ -967,6 +1218,170 @@
         );
       } catch (err) {
         appendLog("ERR", `Simulate Access POST failed: ${err.message}`);
+      }
+    }
+
+    async function syncSignageLive() {
+      const baseUrl = document.getElementById("apiBaseUrl").value.trim().replace(/\/+$/, "");
+      try {
+        const resp = await fetch(`${baseUrl}/v1/signage/sync?force_publish=true`, {
+          method: "POST",
+          headers: getRestHeaders(false),
+        });
+        const body = await resp.json();
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${JSON.stringify(body)}`);
+        appendLog("SIM", `POST /v1/signage/sync -> total=${body.total_players}, playlists=${body.playlists_count}`);
+        await fetchInitialFromRest("signage-sync");
+      } catch (err) {
+        appendLog("ERR", `Live Navori sync failed: ${err.message}`);
+      }
+    }
+
+    async function simulateSignageFleet() {
+      const baseUrl = document.getElementById("apiBaseUrl").value.trim().replace(/\/+$/, "");
+      const nowIso = new Date().toISOString();
+      const payload = {
+        PlayerList: [
+          { Id: 135265, Name: "Player6", GroupId: 150333, GroupName: "POC", Active: true, TriggerAddon: true, LastNotify: nowIso, AlertCount: 0, CurrentPlaylist: "MOE TEST - BAI - Welcome", Latitude: 24.7136, Longitude: 46.6753, Plan: "Professional" },
+          { Id: 135266, Name: "Lobby Screen 02", GroupId: 150333, GroupName: "POC", Active: true, TriggerAddon: false, LastNotify: "0001-01-01T00:00:00", AlertCount: 1, Plan: "Professional" },
+        ],
+        PlaylistList: [
+          { Id: 278381, GroupId: 150333, Name: "MOE TEST - BAI - Welcome", Color: "#229C92", PriorityOption: "Schedule", Mute: true },
+          { Id: 278382, GroupId: 150333, Name: "MOE TEST - FBK - Welcome", Color: "#229C92", PriorityOption: "Schedule", Mute: true },
+          { Id: 278403, GroupId: 150333, Name: "MOE TEST - FBK-DS01 - Science fair", Color: "#3966A5", PriorityOption: "Schedule", Mute: true },
+        ],
+      };
+      try {
+        const resp = await fetch(`${baseUrl}/v1/signage/sync?force_publish=true`, {
+          method: "POST",
+          headers: getRestHeaders(true),
+          body: JSON.stringify(payload),
+        });
+        const body = await resp.json();
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${JSON.stringify(body)}`);
+        appendLog("SIM", `Simulated Navori signage sync -> ${body.total_players} players (${body.mapped_players} mapped, ${body.unmapped_players} no-pin), ${body.playlists_count} playlists`);
+        await fetchInitialFromRest("signage-sim");
+      } catch (err) {
+        appendLog("ERR", `Simulate Signage failed: ${err.message}`);
+      }
+    }
+
+    async function triggerSignage(playerId, action) {
+      const baseUrl = document.getElementById("apiBaseUrl").value.trim().replace(/\/+$/, "");
+      const sel = document.getElementById("signagePlaylistSelect");
+      const playlistId = sel && sel.value ? parseInt(sel.value, 10) : null;
+      const bodyObj = { action, operator: "dt-operator" };
+      if (action === "Once") bodyObj.playlist_id = playlistId;
+      try {
+        const headers = getRestHeaders(true);
+        headers["X-Simulated"] = "true";
+        const resp = await fetch(`${baseUrl}/v1/signage/players/${playerId}/trigger`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(bodyObj),
+        });
+        const body = await resp.json();
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${JSON.stringify(body)}`);
+        appendLog("SIM", `TriggerContent(${action}) player=${playerId} -> ${body.status} (${body.verification_note})`);
+      } catch (err) {
+        appendLog("ERR", `TriggerContent failed: ${err.message}`);
+      }
+    }
+
+    async function inspectSignagePlayer(playerId) {
+      const baseUrl = document.getElementById("apiBaseUrl").value.trim().replace(/\/+$/, "");
+      const drawer = document.getElementById("signageDetailDrawer");
+      try {
+        const resp = await fetch(`${baseUrl}/v1/signage/players/${playerId}`, { headers: getRestHeaders(false) });
+        const d = await resp.json();
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${JSON.stringify(d)}`);
+        const sc = d.screen_card || {};
+        const loopHtml = (d.playlist_loop || []).map(item =>
+          `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid rgba(148,163,184,0.12);font-size:0.78rem;">
+            <span>#${item.position} ${item.name}</span>
+            <span class="pill ${item.state === 'Playing' ? 'pill-green' : item.state === 'Next' ? 'pill-cyan' : 'pill-slate'}">${item.state}</span>
+          </div>`
+        ).join("") || `<div style="color:#94a3b8;font-size:0.78rem;">No playlists in loop</div>`;
+        const alertTxt = (d.live_alerts?.length || d.today_alert_messages?.length)
+          ? `${d.live_alerts.length} live device alert(s), ${d.today_alert_messages.length} event(s) today`
+          : "No alert messages today.";
+        if (drawer) {
+          drawer.style.display = "block";
+          drawer.innerHTML = `
+            <div style="padding:12px;border-radius:10px;background:rgba(2,6,23,0.72);border:1px solid rgba(56,189,248,0.35);">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                <strong>${sc.display_name || d.player?.name} — ${sc.status_label}${sc.last_report_seconds_ago != null ? ` · last report ${sc.last_report_seconds_ago}s ago` : ''}</strong>
+                <button class="btn" onclick="document.getElementById('signageDetailDrawer').style.display='none'">Close</button>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;font-size:0.78rem;">
+                <div>
+                  <div><strong>Now playing:</strong> ${sc.now_playing || 'Nothing'}</div>
+                  <div><strong>Next:</strong> ${sc.next_up || '—'}</div>
+                  <div><strong>Location / Zone:</strong> ${sc.location || '—'} / ${sc.zone || '—'}</div>
+                  <div><strong>Player / Source:</strong> ${sc.hardware_label || '—'} · ${sc.source || 'Digital signage (Navori)'}</div>
+                  <div><strong>Alert messages:</strong> ${alertTxt}</div>
+                </div>
+                <div>
+                  <div style="font-weight:700;margin-bottom:4px;">PLAYLIST LOOP (D16.2.3)</div>
+                  ${loopHtml}
+                </div>
+              </div>
+            </div>
+          `;
+        }
+        appendLog("REST", `GET /v1/signage/players/${playerId} -> ${sc.status_label}, now_playing='${sc.now_playing || "Nothing"}', loop=${(d.playlist_loop || []).length}`);
+      } catch (err) {
+        appendLog("ERR", `Inspect signage player failed: ${err.message}`);
+      }
+    }
+
+    async function ackNiagaraAlarm(alarmUuid) {
+      const baseUrl = document.getElementById("apiBaseUrl").value.trim().replace(/\/+$/, "");
+      try {
+        const resp = await fetch(`${baseUrl}/v1/niagara/alarms/${encodeURIComponent(alarmUuid)}/ack`, {
+          method: "POST",
+          headers: getRestHeaders(true),
+          body: JSON.stringify({ acked_by: "dt-operator", note: "Acknowledged from Digital Twin" }),
+        });
+        const body = await resp.json();
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${JSON.stringify(body)}`);
+        appendLog("SIM", `POST /v1/niagara/alarms/${alarmUuid.slice(0, 8)}…/ack -> ${body.status}`);
+        await fetchInitialFromRest("niagara-ack");
+      } catch (err) {
+        appendLog("ERR", `Niagara alarm ack failed: ${err.message}`);
+      }
+    }
+
+    async function ackAllNiagaraAlarms(schoolId) {
+      const baseUrl = document.getElementById("apiBaseUrl").value.trim().replace(/\/+$/, "");
+      try {
+        const resp = await fetch(`${baseUrl}/v1/niagara/alarms/ack-all`, {
+          method: "POST",
+          headers: getRestHeaders(true),
+          body: JSON.stringify({ school_id: schoolId, acked_by: "dt-operator", note: "Bulk ack from Digital Twin" }),
+        });
+        const body = await resp.json();
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${JSON.stringify(body)}`);
+        appendLog("SIM", `POST /v1/niagara/alarms/ack-all (${schoolId}) -> acknowledged ${body.acknowledged_count} alarm(s)`);
+        await fetchInitialFromRest("niagara-ack-all");
+      } catch (err) {
+        appendLog("ERR", `Niagara bulk ack failed: ${err.message}`);
+      }
+    }
+
+    async function ackSignageAlert(playerId) {
+      const baseUrl = document.getElementById("apiBaseUrl").value.trim().replace(/\/+$/, "");
+      try {
+        const resp = await fetch(`${baseUrl}/v1/signage/players/${playerId}/ack-alert`, {
+          method: "POST",
+          headers: getRestHeaders(true),
+          body: JSON.stringify({ acked_by: "dt-operator", note: "Acknowledged from Digital Twin" }),
+        });
+        const body = await resp.json();
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${JSON.stringify(body)}`);
+        appendLog("SIM", `Local alert ack player=${playerId} -> ${body.status}`);
+      } catch (err) {
+        appendLog("ERR", `Ack signage alert failed: ${err.message}`);
       }
     }
 

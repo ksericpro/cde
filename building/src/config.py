@@ -70,6 +70,18 @@ class Settings(BaseSettings):
     hikvision_verify_ssl: bool = False
     hikvision_default_school_id: str = "MOE_BOYS_SCHOOL"
 
+    # Navori QL SaaS Digital Signage integration (pull-based fleet + playlists + guarded TriggerContent)
+    navori_enabled: bool = False
+    navori_base_url: str = "https://saas.navori.com/navoriservice/api"
+    navori_login: str = ""
+    navori_password: str = ""
+    navori_poll_interval_seconds: int = 60
+    navori_stale_contact_minutes: int = 15
+    navori_allowed_player_ids: str = ""
+    navori_allowed_group_ids: str = "150333"
+    navori_timezone: str = "Asia/Riyadh"
+    navori_verify_ssl: bool = True
+
     # Ontology & Startup Sync (directory loads all site .ttl files, e.g. SCH042 + Optergy BACnet)
     ontology_ttl_path: str = str(BASE_DIR / "ontology")
     ontology_version: str = "1.4.0"

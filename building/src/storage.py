@@ -108,6 +108,51 @@ class BronzeLakeWriter:
             content_type="application/gzip",
         )
 
+    def write_niagara_alarm_raw(self, raw_payload: dict[str, Any], event_time: datetime, alarm_key: str) -> str:
+        dt_part = event_time.astimezone(timezone.utc).strftime("%Y-%m-%d")
+        safe_id = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in alarm_key)
+        key = f"building/niagara_alarms/dt={dt_part}/{safe_id}.json.gz"
+        compressed = gzip.compress(json.dumps(raw_payload, separators=(",", ":")).encode("utf-8"))
+        return self.lake.put_bytes(
+            self.settings.minio_bucket_raw,
+            key,
+            compressed,
+            content_type="application/gzip",
+        )
+
+    def write_signage_raw(self, raw_payload: dict[str, Any], event_time: datetime, sync_key: str) -> str:
+        dt_part = event_time.astimezone(timezone.utc).strftime("%Y-%m-%d")
+        safe_id = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in sync_key)
+        key = f"building/signage/dt={dt_part}/{safe_id}.json.gz"
+        compressed = gzip.compress(json.dumps(raw_payload, separators=(",", ":")).encode("utf-8"))
+        return self.lake.put_bytes(
+            self.settings.minio_bucket_raw,
+            key,
+            compressed,
+            content_type="application/gzip",
+        )
+
+    def write_signage_preview(self, playlist_id: int, data: bytes, content_type: str = "image/png") -> str:
+        ext_map = {
+            "image/png": "png",
+            "image/jpeg": "jpg",
+            "image/jpg": "jpg",
+            "image/webp": "webp",
+            "image/svg+xml": "svg",
+        }
+        ext = ext_map.get(content_type.lower().split(";")[0].strip(), "png")
+        key = f"signage/previews/{int(playlist_id)}.{ext}"
+        self.lake.put_bytes(
+            self.settings.minio_bucket_publish,
+            key,
+            data,
+            content_type=content_type,
+        )
+        return key
+
+    def read_signage_preview(self, object_key: str) -> bytes:
+        return self.lake.get_bytes(self.settings.minio_bucket_publish, object_key)
+
 
 class MemoryStore:
     """In-memory implementation of ontology, kg, raw, silver, and smart_building tables."""
@@ -133,6 +178,15 @@ class MemoryStore:
         self.hikvision_silver: list[dict[str, Any]] = []
         self.door_latest_status: dict[str, dict[str, Any]] = {}
         self.hikvision_gold: dict[tuple[Any, ...], dict[str, Any]] = {}
+        self.niagara_alarms_raw: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        self.niagara_alarms: dict[str, dict[str, Any]] = {}
+        self.signage_raw: list[dict[str, Any]] = []
+        self.signage_players: dict[int, dict[str, Any]] = {}
+        self.signage_playlists: dict[int, dict[str, Any]] = {}
+        self.signage_events: list[dict[str, Any]] = []
+        self.signage_alert_acks: dict[int, dict[str, Any]] = {}
+        self.signage_player_metadata: dict[int, dict[str, Any]] = {}
+        self.signage_playlist_previews: dict[int, dict[str, Any]] = {}
         self.correlations: dict[str, dict[str, Any]] = {}
 
         if ttl_path and ttl_path.exists():
@@ -582,6 +636,241 @@ class MemoryStore:
         ]
         rows.sort(key=lambda r: (_iso_utc(_parse_dt(r["time_bucket"])), r["door_id"]), reverse=True)
         return rows
+
+    def insert_niagara_alarm_raw(self, record: dict[str, Any]) -> bool:
+        key = (
+            str(record["alarm_uuid"]),
+            str(record["source_state"]),
+            str(record.get("normal_time_raw") or ""),
+            str(record.get("ack_state") or "Unacked"),
+        )
+        if key in self.niagara_alarms_raw:
+            return False
+        self.niagara_alarms_raw[key] = record
+        return True
+
+    def upsert_niagara_alarm(self, record: dict[str, Any]) -> dict[str, Any]:
+        uid = str(record["alarm_uuid"])
+        existing = self.niagara_alarms.get(uid)
+        if existing is None:
+            merged = {
+                **record,
+                "transition_count": 1,
+                "updated_at": datetime.now(timezone.utc),
+            }
+        else:
+            raised_time = _parse_dt(existing["raised_time"])
+            incoming_raised = _parse_dt(record["raised_time"])
+            if incoming_raised < raised_time:
+                raised_time = incoming_raised
+            normal_time = record.get("normal_time") or existing.get("normal_time")
+            duration_s = record.get("duration_seconds")
+            if normal_time is not None:
+                nt = _parse_dt(normal_time)
+                duration_s = round(max(0.0, (nt - raised_time).total_seconds()), 2)
+                normal_time = nt
+            lifecycle = (
+                "CLEARED"
+                if (
+                    str(record.get("lifecycle_status")).upper() == "CLEARED"
+                    or normal_time is not None
+                )
+                else "ACTIVE"
+            )
+            merged = {
+                **existing,
+                **record,
+                "raised_time": raised_time,
+                "normal_time": normal_time,
+                "duration_seconds": duration_s,
+                "lifecycle_status": lifecycle,
+                "raised_message": existing.get("raised_message") or record.get("raised_message"),
+                "cleared_message": record.get("cleared_message") or existing.get("cleared_message"),
+                "ack_time": record.get("ack_time") or existing.get("ack_time"),
+                "transition_count": int(existing.get("transition_count", 1)) + 1,
+                "updated_at": datetime.now(timezone.utc),
+            }
+        self.niagara_alarms[uid] = merged
+        return merged
+
+    def get_niagara_alarm(self, alarm_uuid: str) -> dict[str, Any] | None:
+        return self.niagara_alarms.get(alarm_uuid)
+
+    def ack_niagara_alarm(self, alarm_uuid: str, *, ack_time: datetime | None = None) -> dict[str, Any] | None:
+        existing = self.niagara_alarms.get(str(alarm_uuid))
+        if existing is None:
+            return None
+        ts = ack_time or datetime.now(timezone.utc)
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        updated = {
+            **existing,
+            "ack_state": "Acked",
+            "ack_time": existing.get("ack_time") or ts,
+            "transition_count": int(existing.get("transition_count", 1)) + 1,
+            "updated_at": ts,
+        }
+        self.niagara_alarms[str(alarm_uuid)] = updated
+        return dict(updated)
+
+    def ack_all_niagara_alarms(
+        self,
+        *,
+        school_id: str | None = None,
+        source_names: set[str] | None = None,
+        ack_time: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        ts = ack_time or datetime.now(timezone.utc)
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        updated_rows: list[dict[str, Any]] = []
+        for uid, row in list(self.niagara_alarms.items()):
+            if school_id and row.get("school_id") != school_id:
+                continue
+            if source_names is not None and str(row.get("source_name")) not in source_names:
+                continue
+            if str(row.get("ack_state") or "").lower() == "acked":
+                continue
+            updated = {
+                **row,
+                "ack_state": "Acked",
+                "ack_time": row.get("ack_time") or ts,
+                "transition_count": int(row.get("transition_count", 1)) + 1,
+                "updated_at": ts,
+            }
+            self.niagara_alarms[uid] = updated
+            updated_rows.append(dict(updated))
+        return updated_rows
+
+    def query_niagara_alarms(
+        self,
+        *,
+        school_id: str | None = None,
+        sensor_id: str | None = None,
+        active_only: bool = False,
+        source_state: str | None = None,
+        ack_state: str | None = None,
+        simulated: bool | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        rows = list(self.niagara_alarms.values())
+        if school_id:
+            rows = [r for r in rows if r["school_id"] == school_id]
+        if sensor_id:
+            rows = [r for r in rows if r["sensor_id"] == sensor_id]
+        if active_only:
+            rows = [r for r in rows if r["lifecycle_status"] == "ACTIVE"]
+        if source_state:
+            rows = [r for r in rows if str(r["source_state"]).lower() == source_state.lower()]
+        if ack_state:
+            rows = [r for r in rows if str(r["ack_state"]).lower() == ack_state.lower()]
+        if simulated is not None:
+            rows = [r for r in rows if bool(r["is_simulated"]) == simulated]
+        rows.sort(key=lambda r: (_parse_dt(r["updated_at"]), _parse_dt(r["raised_time"])), reverse=True)
+        return rows[:limit]
+
+    def insert_signage_raw(self, sync_type: str, s3_object_key: str | None, raw_payload: dict[str, Any]) -> None:
+        self.signage_raw.append(
+            {
+                "sync_type": sync_type,
+                "s3_object_key": s3_object_key,
+                "raw_payload": raw_payload,
+                "received_at": datetime.now(timezone.utc),
+            }
+        )
+
+    def upsert_signage_player(self, record: dict[str, Any]) -> None:
+        self.signage_players[int(record["player_id"])] = {
+            **record,
+            "updated_at": record.get("updated_at") or datetime.now(timezone.utc),
+        }
+
+    def list_signage_players(self, *, group_id: int | None = None, mapped_only: bool = False) -> list[dict[str, Any]]:
+        rows = list(self.signage_players.values())
+        if group_id is not None:
+            rows = [r for r in rows if r.get("group_id") == group_id]
+        if mapped_only:
+            rows = [r for r in rows if bool(r.get("has_coordinates"))]
+        return sorted(rows, key=lambda r: (r.get("group_name") or "", str(r.get("name") or ""), int(r["player_id"])))
+
+    def get_signage_player(self, player_id: int) -> dict[str, Any] | None:
+        return self.signage_players.get(int(player_id))
+
+    def replace_signage_playlists(self, playlists: list[dict[str, Any]], *, group_id: int | None = None) -> None:
+        if group_id is not None:
+            for pid in [k for k, v in self.signage_playlists.items() if v.get("group_id") == group_id]:
+                del self.signage_playlists[pid]
+        else:
+            self.signage_playlists.clear()
+        now = datetime.now(timezone.utc)
+        for pl in playlists:
+            self.signage_playlists[int(pl["playlist_id"])] = {**pl, "updated_at": now}
+
+    def list_signage_playlists(self, *, group_id: int | None = None) -> list[dict[str, Any]]:
+        rows = list(self.signage_playlists.values())
+        if group_id is not None:
+            rows = [r for r in rows if r.get("group_id") == group_id]
+        return sorted(rows, key=lambda r: (r.get("group_id") or 0, int(r["playlist_id"])))
+
+    def insert_signage_event(self, record: dict[str, Any]) -> None:
+        for existing in self.signage_events:
+            if existing["event_id"] == record["event_id"]:
+                return
+        self.signage_events.append(record)
+
+    def query_signage_events(self, *, player_id: int | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        rows = list(self.signage_events)
+        if player_id is not None:
+            rows = [r for r in rows if int(r["player_id"]) == int(player_id)]
+        rows.sort(key=lambda r: (_parse_dt(r["event_time"]), r["event_id"]), reverse=True)
+        return rows[:limit]
+
+    def upsert_signage_alert_ack(self, record: dict[str, Any]) -> dict[str, Any]:
+        ack = {**record, "acked_at": record.get("acked_at") or datetime.now(timezone.utc)}
+        self.signage_alert_acks[int(record["player_id"])] = ack
+        return ack
+
+    def get_signage_alert_ack(self, player_id: int) -> dict[str, Any] | None:
+        return self.signage_alert_acks.get(int(player_id))
+
+    def list_signage_alert_acks(self) -> dict[int, dict[str, Any]]:
+        return dict(self.signage_alert_acks)
+
+    def upsert_signage_player_metadata(self, player_id: int, record: dict[str, Any]) -> dict[str, Any]:
+        pid = int(player_id)
+        existing = self.signage_player_metadata.get(pid, {})
+        merged = {
+            **existing,
+            **{k: v for k, v in record.items() if v is not None},
+            "player_id": pid,
+            "updated_at": datetime.now(timezone.utc),
+        }
+        self.signage_player_metadata[pid] = merged
+        return dict(merged)
+
+    def get_signage_player_metadata(self, player_id: int) -> dict[str, Any] | None:
+        rec = self.signage_player_metadata.get(int(player_id))
+        return dict(rec) if rec else None
+
+    def list_signage_player_metadata(self) -> dict[int, dict[str, Any]]:
+        return {k: dict(v) for k, v in self.signage_player_metadata.items()}
+
+    def upsert_signage_playlist_preview(self, record: dict[str, Any]) -> dict[str, Any]:
+        pl_id = int(record["playlist_id"])
+        rec = {
+            **record,
+            "playlist_id": pl_id,
+            "updated_at": record.get("updated_at") or datetime.now(timezone.utc),
+        }
+        self.signage_playlist_previews[pl_id] = rec
+        return dict(rec)
+
+    def get_signage_playlist_preview(self, playlist_id: int) -> dict[str, Any] | None:
+        rec = self.signage_playlist_previews.get(int(playlist_id))
+        return dict(rec) if rec else None
+
+    def list_signage_playlist_previews(self) -> dict[int, dict[str, Any]]:
+        return {k: dict(v) for k, v in self.signage_playlist_previews.items()}
 
     def traverse_kg(
         self,
@@ -1433,3 +1722,444 @@ class PostgresStore:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(sql, params)
             return list(cur.fetchall())
+
+    def insert_niagara_alarm_raw(self, record: dict[str, Any]) -> bool:
+        sql = """
+            INSERT INTO raw.niagara_alarm_events (
+                alarm_uuid, school_id, sensor_id, source_name, source_state,
+                alarm_severity, alarm_message, alarm_timestamp, normal_time_raw,
+                normal_time, ack_state, ack_required, ack_time,
+                is_simulated, s3_object_key, raw_payload
+            ) VALUES (
+                %(alarm_uuid)s, %(school_id)s, %(sensor_id)s, %(source_name)s, %(source_state)s,
+                %(alarm_severity)s, %(alarm_message)s, %(alarm_timestamp)s, %(normal_time_raw)s,
+                %(normal_time)s, %(ack_state)s, %(ack_required)s, %(ack_time)s,
+                %(is_simulated)s, %(s3_object_key)s, %(raw_payload)s::jsonb
+            )
+            ON CONFLICT (alarm_uuid, source_state, normal_time_raw, ack_state) DO NOTHING
+            RETURNING raw_id
+        """
+        payload = {
+            **record,
+            "raw_payload": json.dumps(record["raw_payload"], default=str),
+        }
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, payload)
+            inserted = cur.fetchone() is not None
+            conn.commit()
+            return inserted
+
+    def upsert_niagara_alarm(self, record: dict[str, Any]) -> dict[str, Any]:
+        sql = """
+            INSERT INTO silver.niagara_alarms (
+                alarm_uuid, school_id, school_name, sensor_id, subsystem, source_name,
+                lifecycle_status, source_state, alarm_severity, alarm_message,
+                raised_message, cleared_message, raised_time, normal_time, duration_seconds,
+                ack_state, ack_required, ack_time,
+                brick_equipment_uri, brick_point_uri, is_simulated,
+                transition_count, updated_at
+            ) VALUES (
+                %(alarm_uuid)s, %(school_id)s, %(school_name)s, %(sensor_id)s, %(subsystem)s, %(source_name)s,
+                %(lifecycle_status)s, %(source_state)s, %(alarm_severity)s, %(alarm_message)s,
+                %(raised_message)s, %(cleared_message)s, %(raised_time)s, %(normal_time)s, %(duration_seconds)s,
+                %(ack_state)s, %(ack_required)s, %(ack_time)s,
+                %(brick_equipment_uri)s, %(brick_point_uri)s, %(is_simulated)s,
+                1, NOW()
+            )
+            ON CONFLICT (alarm_uuid) DO UPDATE SET
+                lifecycle_status = CASE
+                    WHEN EXCLUDED.lifecycle_status = 'CLEARED' OR COALESCE(EXCLUDED.normal_time, silver.niagara_alarms.normal_time) IS NOT NULL
+                    THEN 'CLEARED'
+                    ELSE 'ACTIVE'
+                END,
+                source_state = EXCLUDED.source_state,
+                alarm_severity = EXCLUDED.alarm_severity,
+                alarm_message = EXCLUDED.alarm_message,
+                raised_message = COALESCE(silver.niagara_alarms.raised_message, EXCLUDED.raised_message),
+                cleared_message = COALESCE(EXCLUDED.cleared_message, silver.niagara_alarms.cleared_message),
+                raised_time = LEAST(silver.niagara_alarms.raised_time, EXCLUDED.raised_time),
+                normal_time = COALESCE(EXCLUDED.normal_time, silver.niagara_alarms.normal_time),
+                duration_seconds = CASE
+                    WHEN COALESCE(EXCLUDED.normal_time, silver.niagara_alarms.normal_time) IS NOT NULL
+                    THEN ROUND(
+                        GREATEST(
+                            0.0,
+                            EXTRACT(EPOCH FROM (
+                                COALESCE(EXCLUDED.normal_time, silver.niagara_alarms.normal_time)
+                                - LEAST(silver.niagara_alarms.raised_time, EXCLUDED.raised_time)
+                            ))
+                        )::numeric,
+                        2
+                    )::double precision
+                    ELSE silver.niagara_alarms.duration_seconds
+                END,
+                ack_state = EXCLUDED.ack_state,
+                ack_required = EXCLUDED.ack_required,
+                ack_time = COALESCE(EXCLUDED.ack_time, silver.niagara_alarms.ack_time),
+                brick_equipment_uri = COALESCE(EXCLUDED.brick_equipment_uri, silver.niagara_alarms.brick_equipment_uri),
+                brick_point_uri = COALESCE(EXCLUDED.brick_point_uri, silver.niagara_alarms.brick_point_uri),
+                transition_count = silver.niagara_alarms.transition_count + 1,
+                updated_at = NOW()
+            RETURNING *
+        """
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, record)
+            row = cur.fetchone()
+            conn.commit()
+            return dict(row) if row else record
+
+    def get_niagara_alarm(self, alarm_uuid: str) -> dict[str, Any] | None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM silver.niagara_alarms WHERE alarm_uuid = %s", (alarm_uuid,))
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+    def ack_niagara_alarm(self, alarm_uuid: str, *, ack_time: datetime | None = None) -> dict[str, Any] | None:
+        ts = ack_time or datetime.now(timezone.utc)
+        sql = """
+            UPDATE silver.niagara_alarms
+            SET ack_state = 'Acked',
+                ack_time = COALESCE(ack_time, %s),
+                transition_count = transition_count + 1,
+                updated_at = NOW()
+            WHERE alarm_uuid = %s
+            RETURNING *
+        """
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, (ts, str(alarm_uuid)))
+            row = cur.fetchone()
+            conn.commit()
+            return dict(row) if row else None
+
+    def ack_all_niagara_alarms(
+        self,
+        *,
+        school_id: str | None = None,
+        source_names: set[str] | None = None,
+        ack_time: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        ts = ack_time or datetime.now(timezone.utc)
+        clauses = ["LOWER(ack_state) <> 'acked'"]
+        params: list[Any] = [ts]
+        if school_id:
+            clauses.append("school_id = %s")
+            params.append(school_id)
+        if source_names is not None:
+            clauses.append("source_name = ANY(%s)")
+            params.append(sorted(source_names))
+        sql = f"""
+            UPDATE silver.niagara_alarms
+            SET ack_state = 'Acked',
+                ack_time = COALESCE(ack_time, %s),
+                transition_count = transition_count + 1,
+                updated_at = NOW()
+            WHERE {' AND '.join(clauses)}
+            RETURNING *
+        """
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            rows = [dict(r) for r in cur.fetchall()]
+            conn.commit()
+            return rows
+
+    def query_niagara_alarms(
+        self,
+        *,
+        school_id: str | None = None,
+        sensor_id: str | None = None,
+        active_only: bool = False,
+        source_state: str | None = None,
+        ack_state: str | None = None,
+        simulated: bool | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if school_id:
+            clauses.append("school_id = %s")
+            params.append(school_id)
+        if sensor_id:
+            clauses.append("sensor_id = %s")
+            params.append(sensor_id)
+        if active_only:
+            clauses.append("lifecycle_status = 'ACTIVE'")
+        if source_state:
+            clauses.append("LOWER(source_state) = LOWER(%s)")
+            params.append(source_state)
+        if ack_state:
+            clauses.append("LOWER(ack_state) = LOWER(%s)")
+            params.append(ack_state)
+        if simulated is not None:
+            clauses.append("is_simulated = %s")
+            params.append(simulated)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"""
+            SELECT *
+            FROM silver.niagara_alarms
+            {where_sql}
+            ORDER BY updated_at DESC, raised_time DESC
+            LIMIT %s
+        """
+        params.append(limit)
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            return [dict(r) for r in cur.fetchall()]
+
+    def insert_signage_raw(self, sync_type: str, s3_object_key: str | None, raw_payload: dict[str, Any]) -> None:
+        sql = """
+            INSERT INTO raw.signage_snapshots (sync_type, s3_object_key, raw_payload)
+            VALUES (%s, %s, %s::jsonb)
+        """
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, (sync_type, s3_object_key, json.dumps(raw_payload, default=str)))
+            conn.commit()
+
+    def upsert_signage_player(self, record: dict[str, Any]) -> None:
+        sql = """
+            INSERT INTO silver.signage_players_latest (
+                player_id, name, serial_number, group_id, group_name, plan,
+                active, connectivity_status, last_contact_at, alert_count,
+                current_playlist, supports_trigger, latitude, longitude,
+                has_coordinates, raw_payload, updated_at
+            ) VALUES (
+                %(player_id)s, %(name)s, %(serial_number)s, %(group_id)s, %(group_name)s, %(plan)s,
+                %(active)s, %(connectivity_status)s, %(last_contact_at)s, %(alert_count)s,
+                %(current_playlist)s, %(supports_trigger)s, %(latitude)s, %(longitude)s,
+                %(has_coordinates)s, %(raw_payload)s::jsonb, NOW()
+            )
+            ON CONFLICT (player_id) DO UPDATE SET
+                name = EXCLUDED.name,
+                serial_number = EXCLUDED.serial_number,
+                group_id = EXCLUDED.group_id,
+                group_name = COALESCE(EXCLUDED.group_name, silver.signage_players_latest.group_name),
+                plan = EXCLUDED.plan,
+                active = EXCLUDED.active,
+                connectivity_status = EXCLUDED.connectivity_status,
+                last_contact_at = EXCLUDED.last_contact_at,
+                alert_count = EXCLUDED.alert_count,
+                current_playlist = COALESCE(EXCLUDED.current_playlist, silver.signage_players_latest.current_playlist),
+                supports_trigger = EXCLUDED.supports_trigger,
+                latitude = EXCLUDED.latitude,
+                longitude = EXCLUDED.longitude,
+                has_coordinates = EXCLUDED.has_coordinates,
+                raw_payload = EXCLUDED.raw_payload,
+                updated_at = NOW()
+        """
+        payload = {**record, "raw_payload": json.dumps(record.get("raw_payload") or {}, default=str)}
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, payload)
+            conn.commit()
+
+    def list_signage_players(self, *, group_id: int | None = None, mapped_only: bool = False) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if group_id is not None:
+            clauses.append("group_id = %s")
+            params.append(group_id)
+        if mapped_only:
+            clauses.append("has_coordinates = TRUE")
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"""
+            SELECT *
+            FROM silver.signage_players_latest
+            {where_sql}
+            ORDER BY COALESCE(group_name, ''), name ASC, player_id ASC
+        """
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            return [dict(r) for r in cur.fetchall()]
+
+    def get_signage_player(self, player_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM silver.signage_players_latest WHERE player_id = %s", (int(player_id),))
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+    def replace_signage_playlists(self, playlists: list[dict[str, Any]], *, group_id: int | None = None) -> None:
+        upsert_sql = """
+            INSERT INTO silver.signage_playlists (
+                playlist_id, group_id, name, color, priority_option, mute, raw_payload, updated_at
+            ) VALUES (
+                %(playlist_id)s, %(group_id)s, %(name)s, %(color)s, %(priority_option)s, %(mute)s, %(raw_payload)s::jsonb, NOW()
+            )
+            ON CONFLICT (playlist_id) DO UPDATE SET
+                group_id = EXCLUDED.group_id,
+                name = EXCLUDED.name,
+                color = EXCLUDED.color,
+                priority_option = EXCLUDED.priority_option,
+                mute = EXCLUDED.mute,
+                raw_payload = EXCLUDED.raw_payload,
+                updated_at = NOW()
+        """
+        with self._connect() as conn, conn.cursor() as cur:
+            keep_ids = [int(p["playlist_id"]) for p in playlists]
+            if group_id is not None:
+                if keep_ids:
+                    cur.execute(
+                        "DELETE FROM silver.signage_playlists WHERE group_id = %s AND NOT (playlist_id = ANY(%s))",
+                        (group_id, keep_ids),
+                    )
+                else:
+                    cur.execute("DELETE FROM silver.signage_playlists WHERE group_id = %s", (group_id,))
+            elif keep_ids:
+                cur.execute("DELETE FROM silver.signage_playlists WHERE NOT (playlist_id = ANY(%s))", (keep_ids,))
+            for pl in playlists:
+                cur.execute(
+                    upsert_sql,
+                    {**pl, "raw_payload": json.dumps(pl.get("raw_payload") or {}, default=str)},
+                )
+            conn.commit()
+
+    def list_signage_playlists(self, *, group_id: int | None = None) -> list[dict[str, Any]]:
+        if group_id is not None:
+            sql = "SELECT * FROM silver.signage_playlists WHERE group_id = %s ORDER BY playlist_id ASC"
+            params: list[Any] = [group_id]
+        else:
+            sql = "SELECT * FROM silver.signage_playlists ORDER BY COALESCE(group_id, 0), playlist_id ASC"
+            params = []
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            return [dict(r) for r in cur.fetchall()]
+
+    def insert_signage_event(self, record: dict[str, Any]) -> None:
+        sql = """
+            INSERT INTO silver.signage_events (
+                event_id, player_id, player_name, group_id, event_type, severity, message, details, event_time
+            ) VALUES (
+                %(event_id)s, %(player_id)s, %(player_name)s, %(group_id)s, %(event_type)s, %(severity)s,
+                %(message)s, %(details)s::jsonb, %(event_time)s
+            )
+            ON CONFLICT (event_id) DO NOTHING
+        """
+        payload = {**record, "details": json.dumps(record.get("details") or {}, default=str)}
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, payload)
+            conn.commit()
+
+    def query_signage_events(self, *, player_id: int | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        if player_id is not None:
+            sql = "SELECT * FROM silver.signage_events WHERE player_id = %s ORDER BY event_time DESC LIMIT %s"
+            params: list[Any] = [int(player_id), limit]
+        else:
+            sql = "SELECT * FROM silver.signage_events ORDER BY event_time DESC LIMIT %s"
+            params = [limit]
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            return [dict(r) for r in cur.fetchall()]
+
+    def upsert_signage_alert_ack(self, record: dict[str, Any]) -> dict[str, Any]:
+        sql = """
+            INSERT INTO silver.signage_alert_acks (player_id, acked_by, note, acked_alert_count, acked_at)
+            VALUES (%(player_id)s, %(acked_by)s, %(note)s, %(acked_alert_count)s, NOW())
+            ON CONFLICT (player_id) DO UPDATE SET
+                acked_by = EXCLUDED.acked_by,
+                note = EXCLUDED.note,
+                acked_alert_count = EXCLUDED.acked_alert_count,
+                acked_at = NOW()
+            RETURNING *
+        """
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, record)
+            row = cur.fetchone()
+            conn.commit()
+            return dict(row) if row else record
+
+    def get_signage_alert_ack(self, player_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM silver.signage_alert_acks WHERE player_id = %s", (int(player_id),))
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+    def list_signage_alert_acks(self) -> dict[int, dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM silver.signage_alert_acks")
+            return {int(r["player_id"]): dict(r) for r in cur.fetchall()}
+
+    def upsert_signage_player_metadata(self, player_id: int, record: dict[str, Any]) -> dict[str, Any]:
+        pid = int(player_id)
+        sql = """
+            INSERT INTO silver.signage_player_metadata (
+                player_id, screen_code, floor, location, zone,
+                hardware_label, nearest_camera_id, plan_x, plan_y, updated_at
+            ) VALUES (
+                %(player_id)s, %(screen_code)s, %(floor)s, %(location)s, %(zone)s,
+                %(hardware_label)s, %(nearest_camera_id)s, %(plan_x)s, %(plan_y)s, NOW()
+            )
+            ON CONFLICT (player_id) DO UPDATE SET
+                screen_code = COALESCE(EXCLUDED.screen_code, silver.signage_player_metadata.screen_code),
+                floor = COALESCE(EXCLUDED.floor, silver.signage_player_metadata.floor),
+                location = COALESCE(EXCLUDED.location, silver.signage_player_metadata.location),
+                zone = COALESCE(EXCLUDED.zone, silver.signage_player_metadata.zone),
+                hardware_label = COALESCE(EXCLUDED.hardware_label, silver.signage_player_metadata.hardware_label),
+                nearest_camera_id = COALESCE(EXCLUDED.nearest_camera_id, silver.signage_player_metadata.nearest_camera_id),
+                plan_x = COALESCE(EXCLUDED.plan_x, silver.signage_player_metadata.plan_x),
+                plan_y = COALESCE(EXCLUDED.plan_y, silver.signage_player_metadata.plan_y),
+                updated_at = NOW()
+            RETURNING *
+        """
+        payload = {
+            "player_id": pid,
+            "screen_code": record.get("screen_code"),
+            "floor": record.get("floor"),
+            "location": record.get("location"),
+            "zone": record.get("zone"),
+            "hardware_label": record.get("hardware_label"),
+            "nearest_camera_id": record.get("nearest_camera_id"),
+            "plan_x": record.get("plan_x"),
+            "plan_y": record.get("plan_y"),
+        }
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, payload)
+            row = cur.fetchone()
+            conn.commit()
+            return dict(row) if row else payload
+
+    def get_signage_player_metadata(self, player_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM silver.signage_player_metadata WHERE player_id = %s", (int(player_id),))
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+    def list_signage_player_metadata(self) -> dict[int, dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM silver.signage_player_metadata")
+            return {int(r["player_id"]): dict(r) for r in cur.fetchall()}
+
+    def upsert_signage_playlist_preview(self, record: dict[str, Any]) -> dict[str, Any]:
+        sql = """
+            INSERT INTO silver.signage_playlist_previews (
+                playlist_id, object_key, content_type, file_size_bytes, caption, updated_at
+            ) VALUES (
+                %(playlist_id)s, %(object_key)s, %(content_type)s, %(file_size_bytes)s, %(caption)s, NOW()
+            )
+            ON CONFLICT (playlist_id) DO UPDATE SET
+                object_key = EXCLUDED.object_key,
+                content_type = EXCLUDED.content_type,
+                file_size_bytes = EXCLUDED.file_size_bytes,
+                caption = COALESCE(EXCLUDED.caption, silver.signage_playlist_previews.caption),
+                updated_at = NOW()
+            RETURNING *
+        """
+        payload = {
+            "playlist_id": int(record["playlist_id"]),
+            "object_key": record["object_key"],
+            "content_type": record.get("content_type") or "image/png",
+            "file_size_bytes": int(record.get("file_size_bytes") or 0),
+            "caption": record.get("caption"),
+        }
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, payload)
+            row = cur.fetchone()
+            conn.commit()
+            return dict(row) if row else payload
+
+    def get_signage_playlist_preview(self, playlist_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM silver.signage_playlist_previews WHERE playlist_id = %s", (int(playlist_id),))
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+    def list_signage_playlist_previews(self) -> dict[int, dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM silver.signage_playlist_previews")
+            return {int(r["playlist_id"]): dict(r) for r in cur.fetchall()}

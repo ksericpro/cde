@@ -15,6 +15,7 @@ param(
     [string]$DtSubPass = "DtPowerSub!2026",
     [string]$TopicPattern = "schools/+/power/#",
     [string]$AccessTopicPattern = "schools/+/access/#",
+    [string]$SignageTopicPattern = "signage/#",
     [string]$EventsTopicPattern = "schools/+/power/+/events",
     [string]$MqttAdminUser = "",
     [string]$MqttAdminPassword = ""
@@ -64,6 +65,7 @@ Write-Host "`n[1/5] Creating Publisher role & client ($PubUser)..."
 Invoke-Dynsec @("createRole", "role-building-power-pub") 2>$null | Out-Null
 Invoke-Dynsec @("addRoleACL", "role-building-power-pub", "publishClientSend", $TopicPattern, "allow") 2>$null | Out-Null
 Invoke-Dynsec @("addRoleACL", "role-building-power-pub", "publishClientSend", $AccessTopicPattern, "allow") 2>$null | Out-Null
+Invoke-Dynsec @("addRoleACL", "role-building-power-pub", "publishClientSend", $SignageTopicPattern, "allow") 2>$null | Out-Null
 Invoke-Dynsec @("addRoleACL", "role-building-power-pub", "publishClientSend", $EventsTopicPattern, "allow") 2>$null | Out-Null
 Invoke-Dynsec @("createClient", $PubUser, "-p", $PubPass) 2>$null | Out-Null
 Invoke-Dynsec @("setClientPassword", $PubUser, $PubPass) 2>$null | Out-Null
@@ -80,6 +82,7 @@ Write-Host "[3/5] Creating Digital Twin read-only Subscriber role & client ($DtS
 Invoke-Dynsec @("createRole", "role-dt-power-sub") 2>$null | Out-Null
 Invoke-Dynsec @("addRoleACL", "role-dt-power-sub", "subscribePattern", $TopicPattern, "allow") 2>$null | Out-Null
 Invoke-Dynsec @("addRoleACL", "role-dt-power-sub", "subscribePattern", $AccessTopicPattern, "allow") 2>$null | Out-Null
+Invoke-Dynsec @("addRoleACL", "role-dt-power-sub", "subscribePattern", $SignageTopicPattern, "allow") 2>$null | Out-Null
 Invoke-Dynsec @("createClient", $DtSubUser, "-p", $DtSubPass) 2>$null | Out-Null
 Invoke-Dynsec @("setClientPassword", $DtSubUser, $DtSubPass) 2>$null | Out-Null
 Invoke-Dynsec @("addClientRole", $DtSubUser, "role-dt-power-sub") 2>$null | Out-Null
