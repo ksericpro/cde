@@ -75,7 +75,7 @@ configure_route "building-sicc-route"         "/v1/sicc"         '["POST","GET",
 configure_route "building-niagara-route"      "/v1/niagara"      '["POST","GET","OPTIONS"]'
 configure_route "building-schools-route"      "/v1/schools"      '["GET","OPTIONS"]'
 configure_route "building-hikvision-route"    "/v1/hikvision"    '["POST","GET","OPTIONS"]'
-configure_route "building-signage-route"      "/v1/signage"      '["POST","GET","OPTIONS"]'
+configure_route "building-signage-route"      "/v1/signage"      '["POST","GET","PUT","OPTIONS"]'
 
 # 3. Attach Perimeter Security & Rate-Limiting Plugins (no body transformation)
 echo -e "\n[3/4] Attaching key-auth & rate-limiting plugins..."
@@ -89,7 +89,7 @@ curl -s -X POST "$ADMIN_URL/services/$SERVICE_NAME/plugins" \
 
 curl -s -X POST "$ADMIN_URL/services/$SERVICE_NAME/plugins" \
     -H "Content-Type: application/json" \
-    -d '{"name":"cors","config":{"origins":["*"],"methods":["GET","POST","OPTIONS"],"headers":["Accept","Authorization","Content-Type","X-API-Key","x-api-key","apikey","X-Simulated"],"exposed_headers":["X-RateLimit-Remaining-Minute"],"credentials":false,"max_age":3600,"preflight_continue":false}}' >/dev/null || true
+    -d '{"name":"cors","config":{"origins":["*"],"methods":["GET","POST","PUT","OPTIONS"],"headers":["Accept","Authorization","Content-Type","X-API-Key","x-api-key","apikey","X-Simulated"],"exposed_headers":["X-RateLimit-Remaining-Minute"],"credentials":false,"max_age":3600,"preflight_continue":false}}' >/dev/null || true
 
 # 4. Provision Consumer & API Key
 echo -e "\n[4/4] Provisioning Consumer ($CONSUMER_NAME) and X-API-Key..."

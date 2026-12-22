@@ -65,7 +65,7 @@ $routes = @(
     @{ name = "building-niagara-route";      paths = @("/v1/niagara");      methods = @("POST", "GET", "OPTIONS") },
     @{ name = "building-schools-route";      paths = @("/v1/schools");      methods = @("GET", "OPTIONS") },
     @{ name = "building-hikvision-route";    paths = @("/v1/hikvision");    methods = @("POST", "GET", "OPTIONS") },
-    @{ name = "building-signage-route";      paths = @("/v1/signage");      methods = @("POST", "GET", "OPTIONS") }
+    @{ name = "building-signage-route";      paths = @("/v1/signage");      methods = @("POST", "GET", "PUT", "OPTIONS") }
 )
 
 foreach ($r in $routes) {
@@ -112,7 +112,7 @@ $corsBody = @{
     name   = "cors"
     config = @{
         origins            = @("*")
-        methods            = @("GET", "POST", "OPTIONS")
+        methods            = @("GET", "POST", "PUT", "OPTIONS")
         headers            = @("Accept", "Authorization", "Content-Type", "X-API-Key", "x-api-key", "apikey", "X-Simulated")
         exposed_headers    = @("X-RateLimit-Remaining-Minute")
         credentials        = $false

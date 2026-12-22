@@ -83,6 +83,42 @@ $id = Get-Date -Format "yyyyMMddHHmmssfff"
 '{"Girls_School":{"System Status":{"Main_SCECO_Input_L1":"Phase Failure","Main_SCECO_Input_L2":"Phase Available","Main_SCECO_Input_L3":"Phase Available","UPS_Output_L1":"Phase Available","UPS_Output_L2":"Phase Available","UPS_Output_L3":"Phase Available","Fire_Alarm_Status":"Alarm","Fire_Alarm_Panel_Power_Status":"Power Available"}}}' | curl.exe -s -X POST https://isems-office-cde.somesolutions.xyz/v1/niagara/power-status/MOE_GIRLS_SCHOOL -H "Content-Type: application/json" -H "X-API-Key: cde-building-power-key-2026" --data-binary "@-"
 ```
 
+### Boys School — Combined `{RealTime}{Alarm}`, Open Alarm Sources & Acknowledge (`D15.1` – `D15.5`)
+```powershell
+$base = "https://isems-office-cde.somesolutions.xyz"
+$h = @{ "X-API-Key" = "cde-building-power-key-2026" }
+
+# 1. Combined {RealTime}{Alarm} — Alarm Raised (Offnormal, FACP Power Loss)
+$combinedRaised = '{"Boys_School":{"System Status":{"Main_SCECO_Input_L1":"Phase Available","Main_SCECO_Input_L2":"Phase Available","Main_SCECO_Input_L3":"Phase Available","UPS_Output_L1":"Phase Available","UPS_Output_L2":"Phase Available","UPS_Output_L3":"Phase Available","Fire_Alarm_Status":"Normal","Fire_Alarm_Panel_Power_Status":"Power Loss"}}}{"timestamp":"2026-12-13 21:05:04.648+0300","uuid":"c43e8914-07b4-4f3b-962c-c12680402890","source Name":"Fire_Alarm_Panel_Power_Status","alarm Message":"Fire Alarm Panel Power is in Loss!","alarm Severity":"Critical","source State":"Offnormal","normal Time":"","ack State":"Unacked","ack Required":true,"ack Time":""}'
+Invoke-RestMethod -Uri "$base/v1/niagara/power-status" -Method Post -Headers $h -ContentType "application/json" -Body $combinedRaised | ConvertTo-Json -Depth 5
+
+# 2. Query D15.1.3 Grouped Open Alarm Sources
+$al = Invoke-RestMethod -Uri "$base/v1/niagara/alarms?school_id=MOE_BOYS_SCHOOL" -Headers $h
+$al.open_sources | Format-Table point_label, source_name, state, since, alarm_count, ack_state
+
+# 3. Acknowledge single alarm (or use /v1/niagara/alarms/ack-all for bulk ack)
+Invoke-RestMethod -Uri "$base/v1/niagara/alarms/c43e8914-07b4-4f3b-962c-c12680402890/ack" -Method Post -Headers $h -ContentType "application/json" -Body '{"acked_by":"dt-operator","note":"Verified panel power"}' | ConvertTo-Json -Depth 5
+
+# 4. Combined {RealTime}{Alarm} — Back to Normal (same uuid -> CLEARED, duration_seconds: 417.67)
+$combinedNormal = '{"Boys_School":{"System Status":{"Main_SCECO_Input_L1":"Phase Available","Main_SCECO_Input_L2":"Phase Available","Main_SCECO_Input_L3":"Phase Available","UPS_Output_L1":"Phase Available","UPS_Output_L2":"Phase Available","UPS_Output_L3":"Phase Available","Fire_Alarm_Status":"Normal","Fire_Alarm_Panel_Power_Status":"Power Available"}}}{"timestamp":"2026-12-13 21:05:04.648+0300","uuid":"c43e8914-07b4-4f3b-962c-c12680402890","source Name":"Fire_Alarm_Panel_Power_Status","alarm Message":"Fire Alarm Panel Power Back To Normal","alarm Severity":"Critical","source State":"Normal","normal Time":"2026-12-13 21:12:02.320+0300","ack State":"Acked","ack Required":true,"ack Time":""}'
+Invoke-RestMethod -Uri "$base/v1/niagara/power-status" -Method Post -Headers $h -ContentType "application/json" -Body $combinedNormal | ConvertTo-Json -Depth 5
+```
+
+### Girls School — Combined `{RealTime}{Alarm}` UPS Output Loss -> Back to Normal (`D15.3`)
+```powershell
+$base = "https://isems-office-cde.somesolutions.xyz"
+$h = @{ "X-API-Key" = "cde-building-power-key-2026" }
+$girlsUuid = "girls-ups-l1-" + (Get-Date -Format "yyyyMMddHHmmss")
+
+# 1. Raise UPS_Output_L1 Phase Loss alarm on Girls School
+$girlsRaised = '{"Girls_School":{"System Status":{"Main_SCECO_Input_L1":"Phase Available","Main_SCECO_Input_L2":"Phase Available","Main_SCECO_Input_L3":"Phase Available","UPS_Output_L1":"Phase Loss","UPS_Output_L2":"Phase Available","UPS_Output_L3":"Phase Available","Fire_Alarm_Status":"Normal","Fire_Alarm_Panel_Power_Status":"Power Available"}}}{"timestamp":"2026-12-22 09:50:00.000+0300","uuid":"' + $girlsUuid + '","source Name":"UPS_Output_L1","alarm Message":"UPS Output L1 is in Phase Loss!","alarm Severity":"Critical","source State":"Offnormal","normal Time":"","ack State":"Unacked","ack Required":true,"ack Time":""}'
+Invoke-RestMethod -Uri "$base/v1/niagara/power-status" -Method Post -Headers $h -ContentType "application/json" -Body $girlsRaised | ConvertTo-Json -Depth 5
+
+# 2. Clear back to Normal with the same uuid (computes duration_seconds: 210.0)
+$girlsNormal = '{"Girls_School":{"System Status":{"Main_SCECO_Input_L1":"Phase Available","Main_SCECO_Input_L2":"Phase Available","Main_SCECO_Input_L3":"Phase Available","UPS_Output_L1":"Phase Available","UPS_Output_L2":"Phase Available","UPS_Output_L3":"Phase Available","Fire_Alarm_Status":"Normal","Fire_Alarm_Panel_Power_Status":"Power Available"}}}{"timestamp":"2026-12-22 09:50:00.000+0300","uuid":"' + $girlsUuid + '","source Name":"UPS_Output_L1","alarm Message":"UPS Output L1 Back To Normal","alarm Severity":"Critical","source State":"Normal","normal Time":"2026-12-22 09:53:30.000+0300","ack State":"Unacked","ack Required":true,"ack Time":""}'
+Invoke-RestMethod -Uri "$base/v1/niagara/power-status" -Method Post -Headers $h -ContentType "application/json" -Body $girlsNormal | ConvertTo-Json -Depth 5
+```
+
 ### Boys School — Dynamic Custom Fields & Case-Insensitive Matching (`11` Points)
 ```powershell
 # 1. Mixed-case core points + 3 custom extra fields (Generator, MDB Breaker, Smoke Detector) -> NORMAL
@@ -91,6 +127,7 @@ $id = Get-Date -Format "yyyyMMddHHmmssfff"
 # 2. Trigger fault on custom extra field (MDB_Breaker_Status -> Tripped) -> WARNING
 '{"Boys_School":{"System Status":{"Main_SCECO_Input_L1":"Phase Available","Main_SCECO_Input_L2":"Phase Available","Main_SCECO_Input_L3":"Phase Available","UPS_Output_L1":"Phase Available","UPS_Output_L2":"Phase Available","UPS_Output_L3":"Phase Available","Fire_Alarm_Status":"Normal","Fire_Alarm_Panel_Power_Status":"Power Available","Generator_Status":"Standby","MDB_Breaker_Status":"Tripped","Smoke_Detector_L2":"Normal"}}}' | curl.exe -s -X POST https://isems-office-cde.somesolutions.xyz/v1/niagara/power-status/MOE_BOYS_SCHOOL -H "Content-Type: application/json" -H "X-API-Key: cde-building-power-key-2026" --data-binary "@-"
 ```
+*(To clear leftover dynamic `%-EXT-%` test sensors on the Linux server afterwards: `docker exec cde-building-postgres psql -U cdeadmin -d cde_building -c "DELETE FROM silver.sensor_latest_status WHERE sensor_id LIKE '%-EXT-%';"`)*
 
 *(Both `/v1/niagara/power-status` and the per-school `/v1/niagara/power-status/MOE_BOYS_SCHOOL` or `/MOE_GIRLS_SCHOOL` endpoints work identically.)*
 
@@ -166,8 +203,14 @@ $ts=(Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"); $id=Get-Date 
 
 ### REST `GET` Checks (PowerShell)
 ```powershell
-# Power snapshots (both schools)
+# Power snapshots (both schools, includes pre-grouped panels & recent_status_changes)
 curl.exe -s https://isems-office-cde.somesolutions.xyz/v1/schools/power-status -H "X-API-Key: cde-building-power-key-2026"
+
+# Correlated Niagara alarms + grouped open_sources (D15.1.3)
+curl.exe -s "https://isems-office-cde.somesolutions.xyz/v1/niagara/alarms?school_id=MOE_BOYS_SCHOOL" -H "X-API-Key: cde-building-power-key-2026"
+
+# Digital Signage fleet snapshot (D16.1.1)
+curl.exe -s https://isems-office-cde.somesolutions.xyz/v1/signage/players -H "X-API-Key: cde-building-power-key-2026"
 
 # Access door snapshots (both schools)
 curl.exe -s https://isems-office-cde.somesolutions.xyz/v1/hikvision/doors/status -H "X-API-Key: cde-building-power-key-2026"
