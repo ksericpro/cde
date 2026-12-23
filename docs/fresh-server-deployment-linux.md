@@ -225,3 +225,83 @@ curl -s http://127.0.0.1:8088/v1/signage/players -H "X-API-Key: $API_KEY" | head
 # 5. Verify Mosquitto ACLs include power, access & signage
 docker exec cde-mosquitto mosquitto_ctrl -h localhost -p 1883 -u cedalo -P "$(grep '^MQTT_ADMIN_PASSWORD=' MQ/.env | cut -d= -f2)" dynsec getRole role-dt-power-sub
 ```
+
+---
+
+## 8. Server Reboot, Auto-Start & Manual Container Recovery (Linux Server)
+
+All CDE containers are configured with **`restart: unless-stopped`**. On Linux, Docker Engine runs as a background `systemd` service, so containers recover **automatically on boot without requiring any user login**.
+
+### 8.1 Enable Automatic Startup on Boot (`systemd`)
+Verify that Docker Engine (and `cloudflared`, if using Cloudflare Tunnel) are enabled to start on boot:
+
+```bash
+# 1. Enable Docker Engine & containerd on boot
+sudo systemctl enable --now docker containerd
+sudo systemctl is-enabled docker
+
+# 2. If using Cloudflare Tunnel, ensure cloudflared is also enabled
+sudo systemctl enable --now cloudflared
+sudo systemctl status cloudflared --no-pager
+```
+
+### 8.2 Optional Post-Boot Order Verification (`systemd` Oneshot Service)
+After a cold reboot, `cde-building-api` can occasionally boot a few seconds before PostgreSQL or Mosquitto finishes accepting connections. Adding a lightweight oneshot `systemd` unit guarantees all core stacks are up in dependency order 30 seconds after Docker starts:
+
+```bash
+sudo tee /etc/systemd/system/cde-boot-verify.service > /dev/null <<'EOF'
+[Unit]
+Description=Verify CDE Docker stacks after boot
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/cde
+ExecStartPre=/bin/sleep 20
+ExecStart=/bin/bash -c '\
+  docker compose -f datamart/docker-compose.yml up -d && \
+  docker compose -f MQ/docker-compose.yml up -d && \
+  docker compose -f apigw/docker-compose.yml up -d && \
+  sleep 10 && \
+  docker compose -f building/docker-compose.yml up -d'
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable cde-boot-verify.service
+```
+
+### 8.3 Manual Container Startup Commands (In Dependency Order)
+If containers were manually stopped or need to be started after maintenance:
+
+```bash
+cd /opt/cde
+
+# 1. Start core dependencies first (PostgreSQL + MinIO, Mosquitto MQ, Kong Gateway)
+docker compose -f datamart/docker-compose.yml up -d
+docker compose -f MQ/docker-compose.yml up -d
+docker compose -f apigw/docker-compose.yml up -d
+
+# 2. Wait ~10s, then start the Building Vertical API
+sleep 10
+docker compose -f building/docker-compose.yml up -d
+
+# 3. Optional stacks (only if deployed on this server)
+# docker compose -f n8n/docker-compose.yml up -d
+# docker compose -f grafana/docker-compose.yml up -d
+# docker compose -f elk/docker-compose.yml up -d
+# docker compose -f portal/docker-compose.yml up -d
+
+# 4. Verify status & health
+docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+curl -s http://127.0.0.1:8095/health; echo ""
+```
+
+> **Quick Recovery Notes:**
+> - **Mosquitto only:** `docker compose -f MQ/docker-compose.yml up -d` (or `docker start cde-mosquitto cde-mq-ui`).
+> - **Building API came up before Postgres/MQ:** Run `docker restart cde-building-api` and confirm `/health` returns `"storage_backend":"postgres"`, `"mqtt_enabled":true`, `"navori_signage_enabled":true`.
+> - **Reloading `building/.env`:** Always use `docker compose -f building/docker-compose.yml up -d` (`docker restart` keeps old environment variables).
+> - **Persistence:** All Kong routes, PostgreSQL tables, MinIO slide previews, and Mosquitto Dynamic Security ACLs persist in Docker volumes across reboots — **do not** re-run initialization/reset scripts on routine restarts.

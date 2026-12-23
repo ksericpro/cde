@@ -228,4 +228,82 @@ $mqPass = (Select-String -Path C:\cde\MQ\.env -Pattern '^MQTT_ADMIN_PASSWORD=(.+
 docker exec cde-mosquitto mosquitto_ctrl -h localhost -p 1883 -u cedalo -P $mqPass dynsec getRole role-dt-power-sub
 ```
 
-> **Windows Server Tip:** Enable **Docker Desktop → Settings → General → Start Docker Desktop when you sign in** (or configure auto-start / Windows Service wrapper) so all `restart: unless-stopped` CDE containers recover automatically after a Windows Server reboot.
+---
+
+## 8. Server Reboot, Auto-Start & Manual Container Recovery (Windows Server)
+
+All CDE containers are configured with **`restart: unless-stopped`**. However, on Windows Server running **Docker Desktop**, containers only auto-start **once Docker Desktop launches inside a signed-in Windows session**.
+
+### 8.1 Auto-Start on Sign-In (Interactive)
+1. Open **Docker Desktop** → **Settings** (gear icon) → **General**.
+2. Enable **Start Docker Desktop when you sign in to your computer**.
+3. Click **Apply & restart**.
+
+### 8.2 Unattended Auto-Start After Server Reboot (Recommended for Production)
+If the server reboots overnight (e.g., Windows Update or power outage) and nobody signs in via RDP, use **Encrypted Auto-Logon + Auto-Lock Screen + Post-Boot Watchdog**:
+
+1. **Enable Docker Desktop on Sign-In** (Step 8.1 above).
+2. **Configure Encrypted Auto-Logon (Microsoft Sysinternals `Autologon`):**
+   - Download `Autologon64.exe` from Microsoft Learn (`sysinternals/downloads/autologon`), run as Administrator, enter the Windows account that owns Docker Desktop, and click **Enable**. *(Password is stored encrypted in Windows LSA Secrets, not plaintext.)*
+3. **Auto-Lock the Screen 15s After Sign-In (Run in PowerShell as Administrator):**
+   ```powershell
+   $action   = New-ScheduledTaskAction -Execute "rundll32.exe" -Argument "user32.dll,LockWorkStation"
+   $trigger  = New-ScheduledTaskTrigger -AtLogOn
+   $trigger.Delay = "PT15S"
+   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+
+   Register-ScheduledTask -TaskName "CDE-Lock-After-AutoLogon" -Action $action -Trigger $trigger -Settings $settings -User "$env:USERNAME" -RunLevel Highest -Force
+   ```
+4. **Register a Post-Boot CDE Startup Watchdog (90s after logon):**
+   Ensures all core stacks start in dependency order even if Docker Desktop or PostgreSQL takes extra time after boot:
+   ```powershell
+   @'
+   Start-Sleep -Seconds 90
+   cd C:\cde
+   docker compose -f datamart\docker-compose.yml up -d
+   docker compose -f MQ\docker-compose.yml up -d
+   docker compose -f apigw\docker-compose.yml up -d
+   Start-Sleep -Seconds 10
+   docker compose -f building\docker-compose.yml up -d
+   '@ | Set-Content -Path C:\cde\boot_verify.ps1 -Encoding UTF8
+
+   $action   = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\cde\boot_verify.ps1"
+   $trigger  = New-ScheduledTaskTrigger -AtLogOn
+   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+
+   Register-ScheduledTask -TaskName "CDE-AutoStart-Containers" -Action $action -Trigger $trigger -Settings $settings -User "$env:USERNAME" -RunLevel Highest -Force
+   ```
+5. **Verify Reboot Recovery:** Run `Restart-Computer`, wait ~2 minutes without signing in, and query `http://<WIN_SERVER_IP>:8088/v1/signage/players` from another LAN machine.
+
+> **Headless Alternative (If IT Policy Prohibits Auto-Logon):** Run native Docker Engine inside Ubuntu WSL2 (without Docker Desktop) started via a Task Scheduler `At startup` task (`wsl.exe -d Ubuntu -u root -- service docker start`), or deploy on Linux ([fresh-server-deployment-linux.md](fresh-server-deployment-linux.md)).
+
+### 8.3 Manual Container Startup Commands (In Dependency Order)
+If containers were manually stopped or did not come up after a reboot:
+
+```powershell
+cd C:\cde
+
+# 1. Start core dependencies first (PostgreSQL + MinIO, Mosquitto MQ, Kong Gateway)
+docker compose -f datamart\docker-compose.yml up -d
+docker compose -f MQ\docker-compose.yml up -d
+docker compose -f apigw\docker-compose.yml up -d
+
+# 2. Wait ~10s, then start the Building Vertical API
+Start-Sleep -Seconds 10
+docker compose -f building\docker-compose.yml up -d
+
+# 3. Optional stacks (only if deployed on this server)
+# docker compose -f n8n\docker-compose.yml up -d
+# docker compose -f grafana\docker-compose.yml up -d
+# docker compose -f elk\docker-compose.yml up -d
+# docker compose -f portal\docker-compose.yml up -d
+
+# 4. Verify status & health
+docker ps --format "table {{.Names}}`t{{.Status}}`t{{.Ports}}"
+Invoke-RestMethod -Uri "http://127.0.0.1:8095/health"
+```
+
+> **Quick Recovery Notes:**
+> - **Mosquitto only:** `docker compose -f MQ\docker-compose.yml up -d` (or `docker start cde-mosquitto cde-mq-ui`).
+> - **Building API came up before Postgres/MQ:** Run `docker restart cde-building-api` and confirm `/health` returns `storage_backend: postgres`, `mqtt_enabled: True`, `navori_signage_enabled: True`.
+> - **Persistence:** All Kong routes, PostgreSQL tables, MinIO slide previews, and Mosquitto Dynamic Security ACLs persist in Docker volumes across reboots — **do not** re-run initialization/reset scripts on routine restarts.
