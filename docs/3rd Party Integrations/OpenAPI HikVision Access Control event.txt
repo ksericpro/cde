@@ -1,0 +1,31 @@
+{
+        "method": "OnEventNotify",
+        "params": {
+                "sendTime": "2023-05-10T14:08:45+04:00",
+                "ability": "event_acs",
+                "events": [
+                        {
+                                "eventId": "C6E8DDF8B1184373989E5367F9BCD13B",
+                                "srcIndex": "7",
+                                "srcType": "door",
+                                "srcName": "Door 01",
+                                "eventType": 196893,
+                                "status": 0,
+                                "happenTime": "2023-05-10T14:08:11+04:00",
+                                "data": {
+                                        "cardNo": "18446744073609551872",
+                                        "personId": "4",
+                                        "personCode": "1234567",
+                                        "checkInAndOutType": 0,
+                                        "picUri": "Vsm://PHQG#20230502#20230502_155524233.d:2686437:51142",
+                                        "temperatureData": "",
+                                        "temperatureStatus": 0,
+                                        "wearMaskStatus": 2,
+                                        "readerIndexCode": "1",
+                                        "readerName": "Cardreader 01"
+                                }
+                        }
+                ]
+        },
+        "isHistory": 0
+}
