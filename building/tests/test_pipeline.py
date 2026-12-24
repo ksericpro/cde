@@ -805,7 +805,7 @@ async def test_phase5_sicc_video_analytics_brick_and_correlations(tmp_path: Path
         by_label = {a["label"]: a["hop"] for a in impact.json()["impacted_assets"]}
         assert by_label["SOV 38ALT NVR & PoE Switch 01"] == 1
         assert by_label["SOV 38ALT Main Gate"] == 2
-        assert by_label["SOV 38ALT L4 ICC 1"] == 2
+        assert by_label["SOV 38ALT L4 ICC 01"] == 2
 
         root_cause = await client.get("/v1/kg/assets/urn:brick:site:SOV_38ALT:equip:CAM-Main_Gate/root-cause")
         assert root_cause.status_code == 200
@@ -863,18 +863,18 @@ async def test_phase5_sicc_video_analytics_brick_and_correlations(tmp_path: Path
         assert b2["root_cause_correlations"][0]["confidence"] == "HIGH"
         assert b2["root_cause_correlations"][0]["root_cause_alert_type"] == "SMOKING"
 
-        # 4. Ingest L4 ICC 1 CROWDING (Occupancy_Status) & unmapped webhook (quarantined)
+        # 4. Ingest L4 ICC 01 CROWDING (Occupancy_Status) & unmapped webhook (quarantined)
         ev_crowd = {
             "event_id": "sicc-test-crowd-01",
             "site": "SOV @ 38ALT",
-            "deviceName": "SOV 38ALT L4 ICC 1 VA CROWDING",
+            "deviceName": "SOV 38ALT L4 ICC 01 VA CROWDING",
             "incidentType": "CROWDING",
             "timestamp": 1796020290,
             "mode": "incident",
             "metadata": {
                 "source": "vizzio_va",
                 "webhook": "crowding_sov_38alt_l4_icc_1",
-                "associatedCamera": "SOV 38ALT L4 ICC 1",
+                "associatedCamera": "SOV 38ALT L4 ICC 01",
             },
         }
         r3 = await client.post("/v1/sicc/events", json=ev_crowd)

@@ -211,7 +211,7 @@
 # -----------------------------------------------------------------------------
 
 <urn:brick:site:SOV_38ALT:equip:CAM-L4_ICC_1> a brick:Surveillance_Camera ;
-    rdfs:label "SOV 38ALT L4 ICC 1" ;
+    rdfs:label "SOV 38ALT L4 ICC 01" ;
     brick:hasLocation <urn:brick:site:SOV_38ALT:room:L4_ICC_1> .
 
 <urn:brick:site:SOV_38ALT:equip:CAM-L4_Lift_Lobby> a brick:Surveillance_Camera ;
@@ -286,9 +286,9 @@
 # 4. All 21 Production SICC Video Analytics Points (bound via webhook ID)
 # -----------------------------------------------------------------------------
 
-# 1. L4 ICC 1 — CROWDING
+# 1. L4 ICC 01 — CROWDING
 <urn:brick:site:SOV_38ALT:point:crowding_sov_38alt_l4_icc_1> a brick:Occupancy_Status ;
-    rdfs:label "SOV 38ALT L4 ICC 1 VA CROWDING" ;
+    rdfs:label "SOV 38ALT L4 ICC 01 VA CROWDING" ;
     brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-L4_ICC_1> ;
     cde:subsystem "sicc_va_occupancy" ;
     cde:pointRole "status" ;
@@ -300,7 +300,7 @@
 
 # 2. L4 Lift Lobby — LOITERING
 <urn:brick:site:SOV_38ALT:point:loitering_sov_38alt_l4_lift_lobby> a brick:Alarm ;
-    rdfs:label "SOV 38ALT L4 LIFT LOBBY VA LOITERING" ;
+    rdfs:label "SOV 38ALT L4 Lift Lobby VA LOITERING" ;
     brick:isPointOf <urn:brick:site:SOV_38ALT:equip:CAM-L4_Lift_Lobby> ;
     cde:subsystem "sicc_va_security" ;
     cde:pointRole "alarm" ;

@@ -165,10 +165,10 @@ $routes = @(,
             "/va/sov-38alt-l4-icc-1-crowding",
             "/va/sov-38alt-crowding"
         )
-        DeviceName = "SOV 38ALT L4 ICC 1 VA CROWDING"
+        DeviceName = "SOV 38ALT L4 ICC 01 VA CROWDING"
         IncidentType = "CROWDING"
         Webhook = "crowding_sov_38alt_l4_icc_1"
-        Camera = "SOV 38ALT L4 ICC 1"
+        Camera = "SOV 38ALT L4 ICC 01"
     },
     @{
         Name = "va-sov-38alt-l4-lift-lobby-loitering"
@@ -176,7 +176,7 @@ $routes = @(,
             "/va/sov-38alt-l4-lift-lobby-loitering",
             "/va/sov-38alt-loitering"
         )
-        DeviceName = "SOV 38ALT L4 LIFT LOBBY VA LOITERING"
+        DeviceName = "SOV 38ALT L4 Lift Lobby VA LOITERING"
         IncidentType = "LOITERING"
         Webhook = "loitering_sov_38alt_l4_lift_lobby"
         Camera = "SOV 38ALT L4 Lift Lobby"
@@ -328,7 +328,7 @@ $routes = @(,
     @{
         Name = "va-sov-38alt-main-gate-perimeter-intrusion"
         Paths = @("/va/sov-38alt-main-gate-perimeter-intrusion")
-        DeviceName = "SOV 38ALT Main Gate Perimeter VA INTRUSION"
+        DeviceName = "SOV 38ALT Main Gate Perimiter VA INTRUSION"
         IncidentType = "INTRUSION"
         Webhook = "intrusion_sov_38alt_main_gate_perimeter"
         Camera = "SOV 38ALT Main Gate Perimeter"

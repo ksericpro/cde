@@ -56,7 +56,7 @@ fi
 echo -e "\n[Step 3/4] Testing All 21 Production VA Routes (GET & POST)..."
 
 ROUTES=(
-  "/va/sov-38alt-l4-icc-1-crowding|CROWDING|SOV 38ALT L4 ICC 1"
+  "/va/sov-38alt-l4-icc-1-crowding|CROWDING|SOV 38ALT L4 ICC 01"
   "/va/sov-38alt-l4-lift-lobby-loitering|LOITERING|SOV 38ALT L4 Lift Lobby"
   "/va/sov-38alt-main-gate-smoking|SMOKING|SOV 38ALT Main Gate"
   "/va/sov-38alt-main-gate-fire|FIRE|SOV 38ALT Main Gate"

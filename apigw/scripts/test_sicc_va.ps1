@@ -80,7 +80,7 @@ try {
 Write-Host "`n[Step 3/4] Testing All 21 Production VA Routes (GET & POST)..." -ForegroundColor Yellow
 
 $routes = @(
-    @{ Id=1;  Path="/va/sov-38alt-l4-icc-1-crowding";              Type="CROWDING";        Camera="SOV 38ALT L4 ICC 1" }
+    @{ Id=1;  Path="/va/sov-38alt-l4-icc-1-crowding";              Type="CROWDING";        Camera="SOV 38ALT L4 ICC 01" }
     @{ Id=2;  Path="/va/sov-38alt-l4-lift-lobby-loitering";       Type="LOITERING";       Camera="SOV 38ALT L4 Lift Lobby" }
     @{ Id=3;  Path="/va/sov-38alt-main-gate-smoking";             Type="SMOKING";         Camera="SOV 38ALT Main Gate" }
     @{ Id=4;  Path="/va/sov-38alt-main-gate-fire";                Type="FIRE";            Camera="SOV 38ALT Main Gate" }

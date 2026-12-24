@@ -212,16 +212,16 @@ echo -e "\n[4/5] Configuring SICC (SOV 38ALT) Routes & Translator Plugins (Total
 create_sicc_route \
   "va-sov-38alt-l4-icc-1-crowding" \
   '["/va/sov-38alt-l4-icc-1-crowding", "/va/sov-38alt-crowding"]' \
-  "SOV 38ALT L4 ICC 1 VA CROWDING" \
+  "SOV 38ALT L4 ICC 01 VA CROWDING" \
   "CROWDING" \
   "crowding_sov_38alt_l4_icc_1" \
-  "SOV 38ALT L4 ICC 1"
+  "SOV 38ALT L4 ICC 01"
 
 # Route 2: LOITERING
 create_sicc_route \
   "va-sov-38alt-l4-lift-lobby-loitering" \
   '["/va/sov-38alt-l4-lift-lobby-loitering", "/va/sov-38alt-loitering"]' \
-  "SOV 38ALT L4 LIFT LOBBY VA LOITERING" \
+  "SOV 38ALT L4 Lift Lobby VA LOITERING" \
   "LOITERING" \
   "loitering_sov_38alt_l4_lift_lobby" \
   "SOV 38ALT L4 Lift Lobby"
@@ -392,7 +392,7 @@ create_sicc_route \
 create_sicc_route \
   "va-sov-38alt-main-gate-perimeter-intrusion" \
   '["/va/sov-38alt-main-gate-perimeter-intrusion"]' \
-  "SOV 38ALT Main Gate Perimeter VA INTRUSION" \
+  "SOV 38ALT Main Gate Perimiter VA INTRUSION" \
   "INTRUSION" \
   "intrusion_sov_38alt_main_gate_perimeter" \
   "SOV 38ALT Main Gate Perimeter"
